@@ -34,6 +34,8 @@ func _ready() -> void:
 
 	ui_root = Control.new()
 	ui_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	# P19：空白的全螢幕介面層不能攔截點擊，否則關卡裡點地移動、搖桿都收不到
+	ui_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui_layer.add_child(ui_root)
 
 	settings_overlay = Control.new()

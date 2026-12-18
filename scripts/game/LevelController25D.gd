@@ -198,6 +198,8 @@ func _build_world() -> void:
 	sky_rect.size = Vector2(GameData.WORLD_W + 1200.0, GameData.WORLD_H + 1200.0)
 	sky_rect.color = chapter_info.get("sky_color", Color(0.56, 0.82, 0.98))
 	sky_rect.z_index = -10
+	# P19：天空底色只是背景，不能攔截點擊
+	sky_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(sky_rect)
 
 	# 2. Pre-rendered 2.5D clay miniature floating island background (1440x2560 world)

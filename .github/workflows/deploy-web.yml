@@ -66,6 +66,12 @@ jobs:
           if grep -E "SCRIPT ERROR|Parse Error|Failed to load script|Invalid (access|call|get|set)" check.log; then
             echo "::error::Godot 回報程式錯誤，停止發佈"; exit 1
           fi
+          # 移動測試：點地與搖桿都要能讓角色移動
+          timeout 180 ./godot --headless --path . res://tests/test_move.tscn > move.log 2>&1 || true
+          grep "^TEST" move.log || true
+          if ! grep -q "^TEST PASS" move.log; then
+            echo "::error::移動測試沒通過，停止發佈"; exit 1
+          fi
           ./godot --headless --path . --export-release "Web" build/web/index.html
           test -f build/web/index.html
           touch build/web/.nojekyll
