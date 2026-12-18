@@ -21,6 +21,12 @@ func _ready() -> void:
 	var main: Node = load("res://scenes/Main.tscn").instantiate()
 	get_tree().root.add_child.call_deferred(main)
 	await _frames(5)
+	# 聲音：音效要全部載入、標題音樂要在播放、音量不能是靜音
+	var sfx_count: int = AudioManager._sfx_cache.size()
+	var bgm: AudioStreamPlayer = AudioManager._bgm_player
+	print("TEST 聲音：音效載入 %d/%d，標題音樂播放中=%s，音樂音量=%.1f dB" % [sfx_count, AudioManager.SFX_PATHS.size(), bgm.playing, bgm.volume_db])
+	if sfx_count < AudioManager.SFX_PATHS.size() or not bgm.playing or bgm.volume_db < -40.0:
+		ok = false
 	main.start_level(1, 101010)
 	await _frames(150)
 	var lvl = main.active_level

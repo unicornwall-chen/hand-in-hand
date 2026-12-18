@@ -18,3 +18,5 @@
 P19：介面層與天空底色攔截點擊，導致手機點地移動、虛擬搖桿都無效（原版就有）。發佈前會自動跑 `tests/test_move.tscn` 移動測試。
 
 P20：走路時腳會前後擺動（角色圖拆成 char_xxx_body／_leg_back／_leg_front 三層）。
+
+P21：iPhone 靜音模式下也會播放遊戲聲音（navigator.audioSession = playback）；發佈前檢查音效載入與音樂播放。

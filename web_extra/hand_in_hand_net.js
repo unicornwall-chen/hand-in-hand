@@ -2,6 +2,12 @@
 (function () {
   "use strict";
 
+  /* P21：iPhone 靜音模式下網頁聲音預設會被關掉；
+     把聲音類型設成 playback（跟影片／音樂 App 一樣），靜音模式也能播放（iOS 17 / Safari 16.4 以上） */
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = "playback";
+  } catch (e) {}
+
   const PREFIX = "hiha-starlight-room-";
   const state = {
     peer: null,
