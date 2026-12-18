@@ -90,4 +90,59 @@ func _ready() -> void:
 	main.show_level_select()
 	await _frames(10)
 	await _shot("07_選關畫面")
+
+	# 7. 第 20 關：第一座島的木箱、開關、彩虹拉桿特寫
+	main.start_level(20, 3030303)
+	await _frames(10)
+	lvl = main.active_level
+	lvl.intro_overview_timer = 0.0
+	lvl.overview_mode = false
+	if lvl.banner_panel:
+		lvl.banner_panel.visible = false
+	var zc0: Vector2 = lvl.zone_centers[0]
+	lvl.char_pos[0] = zc0 + Vector2(-120, 260)
+	lvl.char_pos[1] = zc0 + Vector2(60, 300)
+	lvl.set_process(false)
+	lvl.cam.position = zc0 + Vector2(0, 120)
+	lvl.cam.zoom = Vector2(0.62, 0.62)
+	lvl._update_visuals(0.016)
+	lvl.ground_fx_layer.queue_redraw()
+	for n in lvl.crate_nodes + lvl.switch_nodes + lvl.beacon_nodes:
+		n.queue_redraw()
+	await _frames(5)
+	await _shot("08_第一座島機關特寫")
+
+	# 8. 最後一座島：木柵、順序板（2 個亮）、星柱（1 個亮）、碎片
+	var fz2: int = lvl.zones - 1
+	lvl.seq_pads[lvl.seq_order[0]]["lit"] = true
+	lvl.seq_pads[lvl.seq_order[1]]["lit"] = true
+	lvl.beacons[0]["lit"] = true
+	lvl.switches[0]["active"] = true
+	lvl.char_pos[0] = lvl.zone_centers[fz2] + Vector2(-200, 330)
+	lvl.char_pos[1] = lvl.zone_centers[fz2] + Vector2(220, 330)
+	lvl.cam.position = lvl.zone_centers[fz2] + Vector2(0, -60)
+	lvl.cam.zoom = Vector2(0.5, 0.5)
+	lvl._update_visuals(0.016)
+	lvl.ground_fx_layer.queue_redraw()
+	for n in lvl.crate_nodes + lvl.switch_nodes + lvl.beacon_nodes:
+		n.queue_redraw()
+	await _frames(5)
+	await _shot("09_最後一座島機關")
+
+	# 9. 走路姿勢特寫（兩個相位）
+	for k in range(2):
+		var ph := PI * 0.5 + PI * float(k)
+		for i in range(2):
+			lvl.char_walk_phase[i] = ph
+			lvl.char_vel[i] = Vector2(200, 0)
+			lvl.char_facing_left[i] = false
+			var rig: Node2D = lvl.xinxin_sprite if i == 0 else lvl.xingxing_sprite
+			rig.set_meta("walk_k", 1.0)
+		lvl.char_pos[0] = lvl.zone_centers[fz2] + Vector2(-90, 380)
+		lvl.char_pos[1] = lvl.zone_centers[fz2] + Vector2(90, 380)
+		lvl.cam.position = lvl.zone_centers[fz2] + Vector2(0, 290)
+		lvl.cam.zoom = Vector2(1.5, 1.5)
+		lvl._update_visuals(0.0)
+		await _frames(3)
+		await _shot("1%d_走路姿勢%d" % [k, k + 1])
 	get_tree().quit()

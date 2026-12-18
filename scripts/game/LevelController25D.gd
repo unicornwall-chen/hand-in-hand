@@ -271,13 +271,13 @@ func _build_world() -> void:
 	xinxin_node = Node2D.new()
 	xinxin_node.position = char_pos[0]
 	entities_layer.add_child(xinxin_node)
-	xinxin_sprite = _make_walker("char_xinxin", 0.62, Vector2(92, 284), Vector2(152, 292))
+	xinxin_sprite = _make_walker("char_xinxin", 0.62, {"leg_back": Vector2(92, 284), "leg_front": Vector2(152, 292), "arm_back": Vector2(100, 182), "arm_front": Vector2(184, 184)})
 	xinxin_node.add_child(xinxin_sprite)
 
 	xingxing_node = Node2D.new()
 	xingxing_node.position = char_pos[1]
 	entities_layer.add_child(xingxing_node)
-	xingxing_sprite = _make_walker("char_xingxing", 0.58, Vector2(86, 266), Vector2(126, 264))
+	xingxing_sprite = _make_walker("char_xingxing", 0.58, {"leg_back": Vector2(86, 266), "leg_front": Vector2(126, 264), "arm_back": Vector2(92, 180), "arm_front": Vector2(154, 182)})
 	xingxing_sprite.scale.x = -xingxing_sprite.scale.x
 	xingxing_node.add_child(xingxing_sprite)
 
@@ -349,9 +349,12 @@ func _build_world() -> void:
 
 # P20：角色拆成後腳、前腳、身體三層，腳以臀部為軸前後擺動
 # 圖檔由原角色圖切出（char_xxx_body / _leg_back / _leg_front，與原圖同尺寸），pivot 是臀部在原圖上的座標
-const LEG_SWING: float = 0.32  # 腳擺動幅度（弧度）
+# P23：像真人走路：手腳交叉擺動、往前跨的腳會抬起、身體只微微起伏並稍微前傾
+const LEG_SWING: float = 0.30  # 腳擺動幅度（弧度）
+const ARM_SWING: float = 0.34  # 手擺動幅度（弧度）
+const FOOT_LIFT: float = 7.0  # 往前跨時腳抬起的高度（原圖像素）
 
-func _make_walker(base_name: String, sc: float, back_pivot: Vector2, front_pivot: Vector2) -> Node2D:
+func _make_walker(base_name: String, sc: float, pivots: Dictionary) -> Node2D:
 	var rig := Node2D.new()
 	rig.scale = Vector2(sc, sc)
 	var body_tex: Texture2D = load("res://assets/sprites/%s_body.png" % base_name)
@@ -359,13 +362,16 @@ func _make_walker(base_name: String, sc: float, back_pivot: Vector2, front_pivot
 	var h := float(body_tex.get_height())
 	# 跟原本 _make_foot_sprite 對齊：腳底在節點原點附近
 	var top_left := Vector2(-w * 0.5, -h * 0.95)
-	for leg in [["back", back_pivot], ["front", front_pivot]]:
+	# 四肢都畫在身體後面（接縫被身體蓋住）
+	for part in ["arm_back", "leg_back", "leg_front", "arm_front"]:
+		var pv: Vector2 = pivots[part]
 		var ls := Sprite2D.new()
-		ls.name = "leg_" + leg[0]
-		ls.texture = load("res://assets/sprites/%s_leg_%s.png" % [base_name, leg[0]])
+		ls.name = part
+		ls.texture = load("res://assets/sprites/%s_%s.png" % [base_name, part])
 		ls.centered = false
-		ls.offset = -leg[1]
-		ls.position = top_left + leg[1]
+		ls.offset = -pv
+		ls.position = top_left + pv
+		ls.set_meta("base_pos", ls.position)
 		rig.add_child(ls)
 	var body := Sprite2D.new()
 	body.name = "body"
@@ -375,11 +381,22 @@ func _make_walker(base_name: String, sc: float, back_pivot: Vector2, front_pivot
 	rig.add_child(body)
 	return rig
 
+# s = sin(步伐相位)、c = cos(步伐相位)、k = 動作強度（0＝站好、1＝走路）
+func _set_limbs(rig: Node2D, s: float, c: float, k: float) -> void:
+	var leg_b: Sprite2D = rig.get_node("leg_back")
+	var leg_f: Sprite2D = rig.get_node("leg_front")
+	var arm_b: Sprite2D = rig.get_node("arm_back")
+	var arm_f: Sprite2D = rig.get_node("arm_front")
+	leg_b.rotation = -s * LEG_SWING * k
+	leg_f.rotation = s * LEG_SWING * k
+	leg_b.position = Vector2(leg_b.get_meta("base_pos")) + Vector2(0, -maxf(0.0, -c) * FOOT_LIFT * k)
+	leg_f.position = Vector2(leg_f.get_meta("base_pos")) + Vector2(0, -maxf(0.0, c) * FOOT_LIFT * k)
+	# 手跟同一側的腳反方向擺
+	arm_b.rotation = s * ARM_SWING * k
+	arm_f.rotation = -s * ARM_SWING * k
+
 func _set_leg_swing(rig: Node2D, angle: float) -> void:
-	var back: Sprite2D = rig.get_node("leg_back")
-	var front: Sprite2D = rig.get_node("leg_front")
-	back.rotation = -angle
-	front.rotation = angle
+	_set_limbs(rig, angle / LEG_SWING, 0.0, 1.0)
 
 func _make_foot_sprite(res_path: String, sc: float) -> Sprite2D:
 	var sp := Sprite2D.new()
@@ -864,7 +881,7 @@ func _update_movement(delta: float) -> void:
 	char_vel[active_char] = dir * MOVE_SPEED
 	if dir.length() > 0.05:
 		char_facing_left[active_char] = dir.x < -0.05
-		char_walk_phase[active_char] += delta * 13.0
+		char_walk_phase[active_char] += delta * 8.0
 		var next_p := _clamp_to_island(char_pos[active_char] + char_vel[active_char] * delta, char_pos[active_char], active_char)
 		_try_push_crates(char_pos[active_char], next_p, delta)
 		char_pos[active_char] = next_p
@@ -887,7 +904,7 @@ func _update_movement(delta: float) -> void:
 				var fdir := d.normalized()
 				char_vel[other] = fdir * (MOVE_SPEED * 0.96)
 				char_facing_left[other] = fdir.x < -0.05
-				char_walk_phase[other] += delta * 12.0
+				char_walk_phase[other] += delta * 8.0
 				char_pos[other] = _clamp_to_island(char_pos[other] + char_vel[other] * delta, char_pos[other], other)
 			else:
 				char_vel[other] = Vector2.ZERO
@@ -1193,22 +1210,21 @@ func _update_visuals(delta: float) -> void:
 		nd.position = char_pos[i]
 		var flip := -1.0 if char_facing_left[i] else 1.0
 		var moving := char_vel[i].length() > 12.0
-		if moving:
-			var hop := absf(sin(char_walk_phase[i])) * 14.0
-			var sq := sin(char_walk_phase[i] * 2.0) * 0.05
-			sp.position = Vector2(0.0, -hop)
-			sp.scale = Vector2(base_sc * (1.0 - sq) * flip, base_sc * (1.0 + sq))
-			sp.rotation = sin(char_walk_phase[i]) * 0.05
-			# P20：每彈跳一次換一隻腳在前
-			_set_leg_swing(sp, sin(char_walk_phase[i]) * LEG_SWING)
-		else:
-			var breath := sin(elapsed * 3.0 + float(i) * 1.4) * 0.018
-			sp.position = Vector2.ZERO
-			sp.scale = Vector2(base_sc * (1.0 - breath) * flip, base_sc * (1.0 + breath))
-			sp.rotation = 0.0
-			# 停下來時腳慢慢收回原本姿勢
-			var back: Sprite2D = sp.get_node("leg_back")
-			_set_leg_swing(sp, lerpf(-back.rotation, 0.0, clampf(delta * 10.0, 0.0, 1.0)))
+		# P23：走路強度平滑變化（起步、停下不會突然切換）
+		var k_key := "walk_k"
+		var k: float = float(sp.get_meta(k_key, 0.0))
+		k = move_toward(k, 1.0 if moving else 0.0, delta * 6.0)
+		sp.set_meta(k_key, k)
+		var ph := char_walk_phase[i]
+		var s := sin(ph)
+		var cph := cos(ph)
+		var breath := sin(elapsed * 3.0 + float(i) * 1.4) * 0.018 * (1.0 - k)
+		# 身體：雙腳張開時最低、交錯時最高（每一步起伏一次），略往前傾
+		var bob := (1.0 - absf(s)) * 4.0 * k
+		sp.position = Vector2(0.0, -bob)
+		sp.scale = Vector2(base_sc * (1.0 - breath) * flip, base_sc * (1.0 + breath))
+		sp.rotation = (0.05 + sin(ph * 2.0) * 0.012) * k * flip
+		_set_limbs(sp, s, cph, k)
 
 	# Animal bounce inside / out of cage
 	if animal_sprite:
@@ -1332,11 +1348,12 @@ func _draw_ground_fx() -> void:
 		var gp: Vector2 = layout["gate_pos"]
 		var alpha := 1.0 - gate_anim
 		var half_gap := 150.0 * gate_anim
-		# Left and right sliding wooden fence bars
-		c.draw_rect(Rect2(gp.x - 420.0 - half_gap, gp.y - 16, 410.0, 26), Color(0.58, 0.34, 0.18, alpha))
-		c.draw_rect(Rect2(gp.x + 10.0 + half_gap, gp.y - 16, 410.0, 26), Color(0.58, 0.34, 0.18, alpha))
-		c.draw_circle(gp + Vector2(0, -4), 26.0, Color(0.98, 0.80, 0.28, alpha))
-		c.draw_arc(gp + Vector2(0, -4), 26.0, 0, TAU, 24, Color(0.52, 0.30, 0.10, alpha), 4.0)
+		# P23：立體木柵（左右各 3 段往兩邊滑開）＋中間金色鎖頭
+		var seg_w := 1.6 * float(PROP_SIZE["fence"])
+		for k in range(3):
+			_draw_prop(c, "fence", Vector2(gp.x - 14.0 - half_gap - seg_w * (float(k) + 0.5), gp.y + 10.0), Color(1, 1, 1, alpha))
+			_draw_prop(c, "fence", Vector2(gp.x + 14.0 + half_gap + seg_w * (float(k) + 0.5), gp.y + 10.0), Color(1, 1, 1, alpha))
+		_draw_prop(c, "lock", gp + Vector2(0, 14.0 - gate_anim * 60.0), Color(1, 1, 1, alpha))
 
 	# 3. Crate target glowing squares
 	for cr in crates:
@@ -1351,12 +1368,15 @@ func _draw_ground_fx() -> void:
 			var sp: Dictionary = seq_pads[i]
 			var pp: Vector2 = sp["pos"]
 			var col: Color = sp["color"]
-			_draw_ellipse(c, pp + Vector2(0, 6), 54, 36, Color(0.10, 0.12, 0.08, 0.35))
-			_draw_ellipse(c, pp, 50, 33, col.darkened(0.28))
-			_draw_ellipse(c, pp + Vector2(0, -5), 44, 28, col.lightened(0.25) if sp["lit"] else col)
+			# P23：立體順序板（紅愛心／藍水滴／黃星星／紫月亮），顏色名寫在下面
+			_draw_ellipse(c, pp + Vector2(0, 8), 58, 34, Color(0.10, 0.12, 0.08, 0.30))
 			if sp["lit"]:
-				_draw_ellipse(c, pp + Vector2(0, -5), 58, 38, Color(1.0, 0.96, 0.70, 0.35))
-			c.draw_string(UiTheme.bold(), pp + Vector2(-12, 4), str(sp["label"]), HORIZONTAL_ALIGNMENT_CENTER, -1, 24, Color.WHITE)
+				_draw_ellipse(c, pp, 66, 42, Color(1.0, 0.96, 0.70, 0.45 + 0.15 * sin(elapsed * 5.0)))
+			var pad_names := ["seq_red", "seq_blue", "seq_yellow", "seq_purple"]
+			_draw_prop(c, pad_names[clampi(int(sp["idx"]), 0, 3)], pp + Vector2(0, 4), Color(1.25, 1.25, 1.15) if sp["lit"] else Color.WHITE)
+			var lp := pp + Vector2(-12, 58)
+			c.draw_string_outline(UiTheme.bold(), lp, str(sp["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 6, Color(0.25, 0.16, 0.10, 0.9))
+			c.draw_string(UiTheme.bold(), lp, str(sp["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 24, col.lightened(0.35))
 
 	# 5. Twin Glowing Pressure Plates (Pink + Sky Blue)
 	_draw_pressure_plate(c, layout["pink_plate_pos"], Color(1.0, 0.45, 0.62), pink_pressed, pink_depress)
@@ -1365,11 +1385,17 @@ func _draw_ground_fx() -> void:
 	# P22：星光碎片（閃亮的小星星，上下浮動）
 	for sh in shards:
 		if _shard_visible(sh):
-			var sp: Vector2 = Vector2(sh["pos"]) + Vector2(0, -26.0 + sin(elapsed * 3.2 + float(sh["id"])) * 7.0)
+			# P23：立體水晶星（上下浮動、發光、閃爍十字光）
+			var sp: Vector2 = Vector2(sh["pos"]) + Vector2(0, -34.0 + sin(elapsed * 3.2 + float(sh["id"])) * 7.0)
 			var tw := 0.6 + 0.4 * sin(elapsed * 6.0 + float(sh["id"]) * 2.0)
-			c.draw_circle(sp, 30.0, Color(0.70, 0.92, 1.0, 0.25 * tw))
-			_draw_star(c, sp, 20.0, 9.0, Color(0.62, 0.90, 1.0))
-			_draw_star(c, sp, 11.0, 5.0, Color(1.0, 1.0, 1.0, 0.95))
+			_draw_ellipse(c, Vector2(sh["pos"]) + Vector2(0, 6), 22, 9, Color(0.10, 0.14, 0.10, 0.25))
+			c.draw_circle(sp, 40.0, Color(0.55, 0.85, 1.0, 0.18 * tw))
+			c.draw_circle(sp, 26.0, Color(0.75, 0.95, 1.0, 0.25 * tw))
+			_draw_prop(c, "shard", sp)
+			var sk := sp + Vector2(12, -14)
+			var sl := 10.0 + 6.0 * tw
+			c.draw_line(sk - Vector2(sl, 0), sk + Vector2(sl, 0), Color(1, 1, 1, 0.85 * tw), 3.0)
+			c.draw_line(sk - Vector2(0, sl), sk + Vector2(0, sl), Color(1, 1, 1, 0.85 * tw), 3.0)
 
 	# 6. Tap-to-move glowing concentric ripple
 	if ripple_t < 0.85:
@@ -1397,68 +1423,87 @@ func _draw_ground_fx() -> void:
 		var a := float(d["life"]) / float(d["max_life"])
 		c.draw_circle(d["pos"], float(d["r"]) * (1.3 - a * 0.3), Color(1.0, 0.98, 0.90, a * 0.65))
 
+
+# ===== P23：立體黏土風道具圖（assets/props，由 SDF 渲染產生）=====
+# 每張圖：[地面中心 x, 地面中心 y, 每單位像素]；PROP_SIZE：遊戲裡每單位要幾像素
+const PROP_META := {
+	"beacon_off": [70.0, 210.2, 127.27],
+	"beacon_on": [70.0, 210.2, 127.27],
+	"cage": [110.0, 195.7, 115.79],
+	"crate": [100.0, 147.5, 95.24],
+	"fence": [110.0, 136.1, 115.79],
+	"lever_off": [90.0, 155.9, 105.88],
+	"lever_on": [90.0, 155.9, 105.88],
+	"lock": [50.0, 104.5, 131.58],
+	"plate_blue": [110.0, 82.4, 115.79],
+	"plate_blue_on": [110.0, 82.4, 115.79],
+	"plate_pink": [110.0, 82.4, 115.79],
+	"plate_pink_on": [110.0, 82.4, 115.79],
+	"seq_blue": [90.0, 65.5, 112.50],
+	"seq_purple": [90.0, 65.5, 112.50],
+	"seq_red": [90.0, 65.5, 112.50],
+	"seq_yellow": [90.0, 65.5, 112.50],
+	"shard": [70.0, 70.0, 93.33],
+	"switch_off": [90.0, 155.9, 105.88],
+	"switch_on": [90.0, 155.9, 105.88],
+}
+const PROP_SIZE := {"crate": 102.0, "switch": 94.0, "lever": 94.0, "plate": 100.0, "seq": 92.0, "beacon": 86.0, "shard": 56.0, "fence": 90.0, "lock": 120.0, "cage": 124.0}
+var _prop_tex: Dictionary = {}
+
+func _prop(name: String) -> Texture2D:
+	if not _prop_tex.has(name):
+		_prop_tex[name] = load("res://assets/props/%s.png" % name)
+	return _prop_tex[name]
+
+func _draw_prop(c: CanvasItem, name: String, at: Vector2, mod: Color = Color.WHITE, size_mul: float = 1.0) -> void:
+	var tex := _prop(name)
+	if tex == null:
+		return
+	var m: Array = PROP_META[name]
+	var family := name.split("_")[0]
+	var k: float = float(PROP_SIZE.get(family, 80.0)) * size_mul / float(m[2])
+	c.draw_texture_rect(tex, Rect2(at - Vector2(float(m[0]), float(m[1])) * k, tex.get_size() * k), false, mod)
+
 func _draw_pressure_plate(c: Node2D, pos: Vector2, col: Color, pressed: bool, depress: float) -> void:
 	var pulse := 0.5 + 0.5 * sin(elapsed * 4.2)
 	# Outer soft glow
 	_draw_ellipse(c, pos, 74 + pulse * 8.0, 48 + pulse * 5.0, Color(col.r, col.g, col.b, 0.24 if pressed else 0.14))
 	# Ground shadow
-	_draw_ellipse(c, pos + Vector2(0, 8), 64, 40, Color(0.10, 0.14, 0.08, 0.36))
-	# 3D rim base
-	_draw_ellipse(c, pos + Vector2(0, 4), 60, 38, col.darkened(0.32))
-	# Top cap with physical depress offset
-	var dy := -8.0 + depress * 6.0
-	_draw_ellipse(c, pos + Vector2(0, dy), 55, 34, col.lightened(0.28) if pressed else col)
-	# Inner ring highlight
-	_draw_ellipse(c, pos + Vector2(0, dy - 2), 38, 22, Color(1.0, 1.0, 1.0, 0.42 if pressed else 0.24))
+	_draw_ellipse(c, pos + Vector2(0, 10), 68, 40, Color(0.10, 0.14, 0.08, 0.30))
+	# P23：立體踏板（粉紅愛心／天藍星星，踩下去會凹）
+	var nm := ("plate_pink" if col.r > col.b else "plate_blue") + ("_on" if depress > 0.5 else "")
+	_draw_prop(c, nm, pos + Vector2(0, 6))
+	if pressed:
+		_draw_ellipse(c, pos + Vector2(0, -2), 46, 26, Color(1.0, 1.0, 1.0, 0.16 + pulse * 0.08))
 
 func _draw_crate(c: Node2D, idx: int) -> void:
 	var locked: bool = crates[idx]["locked"]
-	var hs := CRATE_SIZE * 0.5
 	# Ground shadow
-	_draw_ellipse(c, Vector2(0, 10), 48, 20, Color(0.08, 0.12, 0.06, 0.36))
-	# 2.5D wooden crate body
-	var body_col := Color(0.76, 0.58, 0.30) if not locked else Color(0.56, 0.84, 0.46)
-	var top_col := body_col.lightened(0.20)
-	var rim_col := body_col.darkened(0.32)
-	c.draw_rect(Rect2(-hs, -hs - 16, CRATE_SIZE, CRATE_SIZE), body_col)
-	c.draw_rect(Rect2(-hs, -hs - 28, CRATE_SIZE, 20), top_col)
-	c.draw_rect(Rect2(-hs, -hs - 28, CRATE_SIZE, CRATE_SIZE + 12), rim_col, false, 4.0)
-	# Cross plank
-	c.draw_line(Vector2(-hs + 8, -hs - 8), Vector2(hs - 8, hs - 24), rim_col, 4.0)
-	c.draw_line(Vector2(hs - 8, -hs - 8), Vector2(-hs + 8, hs - 24), rim_col, 4.0)
+	_draw_ellipse(c, Vector2(0, 10), 72, 28, Color(0.08, 0.12, 0.06, 0.36))
+	# P23：立體木箱；推到定位後底下發綠光
+	if locked:
+		_draw_ellipse(c, Vector2(0, 8), 82, 34, Color(0.50, 1.0, 0.56, 0.40 + 0.15 * sin(elapsed * 4.0)))
+	_draw_prop(c, "crate", Vector2(0, 8), Color(0.88, 1.0, 0.86) if locked else Color.WHITE)
 
 func _draw_switch(c: Node2D, idx: int) -> void:
 	var active: bool = switches[idx]["active"]
-	_draw_ellipse(c, Vector2(0, 8), 38, 16, Color(0.08, 0.12, 0.06, 0.34))
-	# Pedestal
-	c.draw_rect(Rect2(-24, -42, 48, 46), Color(0.62, 0.44, 0.28))
-	c.draw_rect(Rect2(-24, -42, 48, 46), Color(0.38, 0.24, 0.14), false, 3.0)
-	# Lever arm + glowing orb
-	var ang := -0.45 if not active else 0.45
-	var tip := Vector2(sin(ang) * 42.0, -42.0 - cos(ang) * 42.0)
-	c.draw_line(Vector2(0, -42), tip, Color(0.45, 0.30, 0.18), 8.0)
-	var orb_col := Color(0.42, 0.96, 0.54) if active else Color(1.0, 0.48, 0.38)
-	if bool(switches[idx]["lever"]):
-		# P22：彩虹拉桿：底座上有小彩虹，球會變色
-		orb_col = Color.from_hsv(fmod(elapsed * 0.25, 1.0), 0.55, 1.0) if not active else Color(1.0, 0.92, 0.50)
-		var cols := [Color(0.98, 0.42, 0.42), Color(0.99, 0.80, 0.36), Color(0.52, 0.86, 0.46), Color(0.40, 0.72, 0.98)]
-		for k in range(cols.size()):
-			c.draw_arc(Vector2(0, -20), 30.0 - float(k) * 5.0, PI, TAU, 16, cols[k], 4.0)
-	c.draw_circle(tip, 15.0, orb_col)
-	c.draw_circle(tip + Vector2(-4, -4), 5.0, Color(1, 1, 1, 0.75))
+	_draw_ellipse(c, Vector2(0, 8), 46, 18, Color(0.08, 0.12, 0.06, 0.34))
+	# P23：立體開關（紅球＝還沒開、綠球＝開了）；彩虹拉桿底座有彩虹，還沒拉時會閃
+	var is_lever: bool = bool(switches[idx]["lever"])
+	var nm := ("lever_" if is_lever else "switch_") + ("on" if active else "off")
+	if is_lever and not active:
+		_draw_ellipse(c, Vector2(0, 0), 56, 26, Color.from_hsv(fmod(elapsed * 0.25, 1.0), 0.45, 1.0, 0.30 + 0.15 * sin(elapsed * 5.0)))
+	_draw_prop(c, nm, Vector2(0, 6))
 
 func _draw_beacon(c: Node2D, idx: int) -> void:
 	var lit: bool = beacons[idx]["lit"]
-	_draw_ellipse(c, Vector2(0, 8), 36, 16, Color(0.08, 0.12, 0.06, 0.34))
-	# Stone/wood pillar
-	c.draw_rect(Rect2(-18, -76, 36, 80), Color(0.76, 0.74, 0.82))
-	c.draw_rect(Rect2(-18, -76, 36, 80), Color(0.46, 0.42, 0.56), false, 3.0)
-	# Crystal lamp top
-	var glow_col := Color(1.0, 0.92, 0.44) if lit else Color(0.56, 0.62, 0.74)
+	_draw_ellipse(c, Vector2(0, 8), 40, 16, Color(0.08, 0.12, 0.06, 0.34))
+	# P23：立體星柱（石柱＋水晶燈）；點亮後水晶發光
+	_draw_prop(c, "beacon_on" if lit else "beacon_off", Vector2(0, 6))
 	if lit:
-		c.draw_circle(Vector2(0, -90), 38.0, Color(1.0, 0.92, 0.44, 0.30))
-	c.draw_circle(Vector2(0, -90), 20.0, glow_col)
-	c.draw_arc(Vector2(0, -90), 20.0, 0, TAU, 20, Color.WHITE, 3.0)
+		var gl := 0.30 + 0.10 * sin(elapsed * 3.0)
+		c.draw_circle(Vector2(0, -100), 44.0, Color(1.0, 0.92, 0.44, gl))
+		c.draw_circle(Vector2(0, -100), 22.0, Color(1.0, 0.98, 0.80, gl + 0.2))
 
 func _draw_cage_and_accessory(c: Node2D) -> void:
 	# Cute per-stage animal accessory above animal head
@@ -1480,19 +1525,11 @@ func _draw_cage_and_accessory(c: Node2D) -> void:
 	var alpha := clampf(1.0 - cage_open_anim, 0.0, 1.0)
 	if alpha > 0.02:
 		var lift := -cage_open_anim * 90.0
-		var wood := Color(0.62, 0.38, 0.18, alpha)
-		var wood_hi := Color(0.80, 0.56, 0.30, alpha)
-		# Roof frame
-		c.draw_rect(Rect2(-62, -162 + lift, 124, 16), wood_hi)
-		c.draw_rect(Rect2(-62, -162 + lift, 124, 16), wood, false, 3.0)
-		# Vertical slats
-		for sx in [-52, -26, 0, 26, 52]:
-			c.draw_rect(Rect2(sx - 4, -146 + lift, 8, 148), wood_hi)
-		# Bottom rail
-		c.draw_rect(Rect2(-62, -8 + lift, 124, 14), wood)
+		# P23：立體木籠（打開時往上飄走淡出）
+		_draw_prop(c, "cage", Vector2(0, 6 + lift), Color(1, 1, 1, alpha))
 
 	# Floating golden star above cage
-	var star_y := -194.0 + sin(elapsed * 3.4) * 8.0
+	var star_y := -224.0 + sin(elapsed * 3.4) * 8.0
 	c.draw_circle(Vector2(0, star_y), 26.0, Color(1.0, 0.92, 0.46, 0.30))
 	_draw_star(c, Vector2(0, star_y), 18.0, 8.0, Color(1.0, 0.90, 0.28))
 
@@ -1506,7 +1543,7 @@ func _draw_star(c: Node2D, center: Vector2, r_out: float, r_in: float, col: Colo
 
 func _draw_beams_and_fx() -> void:
 	var c := beam_overlay_layer
-	var cage_top: Vector2 = layout["cage_pos"] + Vector2(0, -155)
+	var cage_top: Vector2 = layout["cage_pos"] + Vector2(0, -175)
 
 	# Golden curved energy beams from pressure plates to cage
 	if beam_power > 0.02:
@@ -1519,7 +1556,7 @@ func _draw_beams_and_fx() -> void:
 	var lit_pts: Array[Vector2] = []
 	for b in beacons:
 		if b["lit"]:
-			lit_pts.append(Vector2(b["pos"]) + Vector2(0, -90))
+			lit_pts.append(Vector2(b["pos"]) + Vector2(0, -100))
 	for i in range(lit_pts.size() - 1):
 		c.draw_line(lit_pts[i], lit_pts[i + 1], Color(1.0, 0.92, 0.44, 0.40), 16.0)
 		c.draw_line(lit_pts[i], lit_pts[i + 1], Color(1.0, 0.98, 0.82, 0.92), 6.0)
@@ -1834,7 +1871,7 @@ func _update_remote_char(delta: float) -> void:
 	char_pos[o] += step
 	char_vel[o] = step / maxf(delta, 0.001)
 	if char_vel[o].length() > 12.0:
-		char_walk_phase[o] += delta * 13.0
+		char_walk_phase[o] += delta * 8.0
 
 func _make_snapshot() -> Dictionary:
 	var sw: Array = []
