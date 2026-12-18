@@ -78,9 +78,9 @@ var beam_overlay_layer: Node2D
 var bubble_layer: Node2D
 
 var xinxin_node: Node2D
-var xinxin_sprite: Sprite2D
+var xinxin_sprite: Node2D  # 角色骨架：後腳＋前腳＋身體（P20 走路擺腳）
 var xingxing_node: Node2D
-var xingxing_sprite: Sprite2D
+var xingxing_sprite: Node2D
 var cage_node: Node2D
 var animal_sprite: Sprite2D
 var crate_nodes: Array[Node2D] = []
@@ -231,14 +231,14 @@ func _build_world() -> void:
 	xinxin_node = Node2D.new()
 	xinxin_node.position = char_pos[0]
 	entities_layer.add_child(xinxin_node)
-	xinxin_sprite = _make_foot_sprite("res://assets/sprites/char_xinxin.png", 0.62)
+	xinxin_sprite = _make_walker("char_xinxin", 0.62, Vector2(92, 284), Vector2(152, 292))
 	xinxin_node.add_child(xinxin_sprite)
 
 	xingxing_node = Node2D.new()
 	xingxing_node.position = char_pos[1]
 	entities_layer.add_child(xingxing_node)
-	xingxing_sprite = _make_foot_sprite("res://assets/sprites/char_xingxing.png", 0.58)
-	xingxing_sprite.flip_h = true
+	xingxing_sprite = _make_walker("char_xingxing", 0.58, Vector2(86, 266), Vector2(126, 264))
+	xingxing_sprite.scale.x = -xingxing_sprite.scale.x
 	xingxing_node.add_child(xingxing_sprite)
 
 	# Build Cage & Animal
@@ -305,6 +305,40 @@ func _build_world() -> void:
 	cam.enabled = true
 	add_child(cam)
 	cam.make_current()
+
+# P20：角色拆成後腳、前腳、身體三層，腳以臀部為軸前後擺動
+# 圖檔由原角色圖切出（char_xxx_body / _leg_back / _leg_front，與原圖同尺寸），pivot 是臀部在原圖上的座標
+const LEG_SWING: float = 0.32  # 腳擺動幅度（弧度）
+
+func _make_walker(base_name: String, sc: float, back_pivot: Vector2, front_pivot: Vector2) -> Node2D:
+	var rig := Node2D.new()
+	rig.scale = Vector2(sc, sc)
+	var body_tex: Texture2D = load("res://assets/sprites/%s_body.png" % base_name)
+	var w := float(body_tex.get_width())
+	var h := float(body_tex.get_height())
+	# 跟原本 _make_foot_sprite 對齊：腳底在節點原點附近
+	var top_left := Vector2(-w * 0.5, -h * 0.95)
+	for leg in [["back", back_pivot], ["front", front_pivot]]:
+		var ls := Sprite2D.new()
+		ls.name = "leg_" + leg[0]
+		ls.texture = load("res://assets/sprites/%s_leg_%s.png" % [base_name, leg[0]])
+		ls.centered = false
+		ls.offset = -leg[1]
+		ls.position = top_left + leg[1]
+		rig.add_child(ls)
+	var body := Sprite2D.new()
+	body.name = "body"
+	body.texture = body_tex
+	body.centered = false
+	body.position = top_left
+	rig.add_child(body)
+	return rig
+
+func _set_leg_swing(rig: Node2D, angle: float) -> void:
+	var back: Sprite2D = rig.get_node("leg_back")
+	var front: Sprite2D = rig.get_node("leg_front")
+	back.rotation = -angle
+	front.rotation = angle
 
 func _make_foot_sprite(res_path: String, sc: float) -> Sprite2D:
 	var sp := Sprite2D.new()
@@ -904,22 +938,27 @@ func _update_visuals(delta: float) -> void:
 	# Update characters with bouncy squash-and-stretch
 	for i in range(2):
 		var nd: Node2D = xinxin_node if i == 0 else xingxing_node
-		var sp: Sprite2D = xinxin_sprite if i == 0 else xingxing_sprite
+		var sp: Node2D = xinxin_sprite if i == 0 else xingxing_sprite
 		var base_sc := 0.62 if i == 0 else 0.58
 		nd.position = char_pos[i]
-		sp.flip_h = char_facing_left[i]
+		var flip := -1.0 if char_facing_left[i] else 1.0
 		var moving := char_vel[i].length() > 12.0
 		if moving:
 			var hop := absf(sin(char_walk_phase[i])) * 14.0
 			var sq := sin(char_walk_phase[i] * 2.0) * 0.05
 			sp.position = Vector2(0.0, -hop)
-			sp.scale = Vector2(base_sc * (1.0 - sq), base_sc * (1.0 + sq))
+			sp.scale = Vector2(base_sc * (1.0 - sq) * flip, base_sc * (1.0 + sq))
 			sp.rotation = sin(char_walk_phase[i]) * 0.05
+			# P20：每彈跳一次換一隻腳在前
+			_set_leg_swing(sp, sin(char_walk_phase[i]) * LEG_SWING)
 		else:
 			var breath := sin(elapsed * 3.0 + float(i) * 1.4) * 0.018
 			sp.position = Vector2.ZERO
-			sp.scale = Vector2(base_sc * (1.0 - breath), base_sc * (1.0 + breath))
+			sp.scale = Vector2(base_sc * (1.0 - breath) * flip, base_sc * (1.0 + breath))
 			sp.rotation = 0.0
+			# 停下來時腳慢慢收回原本姿勢
+			var back: Sprite2D = sp.get_node("leg_back")
+			_set_leg_swing(sp, lerpf(-back.rotation, 0.0, clampf(delta * 10.0, 0.0, 1.0)))
 
 	# Animal bounce inside / out of cage
 	if animal_sprite:

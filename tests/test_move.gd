@@ -29,7 +29,15 @@ func _ready() -> void:
 	var p0: Vector2 = lvl.char_pos[0]
 	_touch(Vector2(360, 600), true)
 	_touch(Vector2(360, 600), false)
-	await _frames(60)
+	# 走路中腳要擺動（P20）
+	var max_swing := 0.0
+	for k in range(30):
+		await get_tree().process_frame
+		max_swing = maxf(max_swing, absf(lvl.xinxin_sprite.get_node("leg_front").rotation))
+	print("TEST 走路擺腳：最大角度 %.2f" % max_swing)
+	if max_swing < 0.1:
+		ok = false
+	await _frames(30)
 	var moved_tap: float = lvl.char_pos[0].distance_to(p0)
 	print("TEST 點地移動：移動 %.1f px" % moved_tap)
 	if moved_tap < 30.0:
