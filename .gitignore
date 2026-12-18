@@ -1,0 +1,4 @@
+.godot/
+build/
+web_export/
+*.tmp
