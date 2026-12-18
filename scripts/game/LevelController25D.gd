@@ -25,13 +25,13 @@ var chapter_info: Dictionary = {}
 var layout: Dictionary = {}
 
 # State
-var time_left: float = 180.0
+var play_time: float = 0.0  # P22：改成正數計時（時間到不算失敗，依時間給星星）
 var elapsed: float = 0.0
 var state: String = "playing" # playing, paused, cleared, timeout
 var active_char: int = 0 # 0 = 芯芯, 1 = 星星
 var holding_hands: bool = false
 var overview_mode: bool = true
-var intro_overview_timer: float = 1.55
+var intro_overview_timer: float = 3.4  # P22：開場先看最上面的島（動物求救），再移到姊弟身上
 var preview_frozen: bool = false
 
 # Characters
@@ -107,6 +107,20 @@ var remote_target: Vector2 = Vector2.ZERO
 var has_remote_target: bool = false
 var net_wait_lbl: Label = null
 
+# ===== P22：多座浮島、彩虹橋、碎片、台詞 =====
+var zones: int = 1
+var zone_centers: Array[Vector2] = []
+var world_h: float = 2560.0
+var sky_bridges: Array[Dictionary] = []  # {from, y_bottom, y_top, open, anim}
+var shards: Array[Dictionary] = []  # {id, pos, under_crate, got}
+var visited_zone: int = 0
+var last_zone: int = 0
+var banner_panel: PanelContainer = null
+var banner_lbl: Label = null
+var banner_t: float = 0.0
+var block_msg_t: float = 0.0
+var star_lbl: Label = null
+
 func setup(p_level_id: int, p_seed: int) -> void:
 	level_id = p_level_id
 	level_seed = p_seed
@@ -115,7 +129,18 @@ func setup(p_level_id: int, p_seed: int) -> void:
 	layout = GameData.generate_level_layout(level_id, level_seed)
 
 func _ready() -> void:
-	time_left = float(level_info.get("time_limit", 180))
+	play_time = 0.0
+	zones = int(layout.get("zones", 1))
+	world_h = float(layout.get("world_h", GameData.WORLD_H))
+	zone_centers.clear()
+	for zc in layout.get("zone_centers", [GameData.ISLAND_CENTER]):
+		zone_centers.append(Vector2(zc))
+	sky_bridges.clear()
+	for sb in layout.get("sky_bridges", []):
+		sky_bridges.append({"from": int(sb["from"]), "y_bottom": float(sb["y_bottom"]), "y_top": float(sb["y_top"]), "open": false, "anim": 0.0})
+	shards.clear()
+	for sh in layout.get("shards", []):
+		shards.append({"id": int(sh["id"]), "pos": Vector2(sh["pos"]), "under_crate": int(sh["under_crate"]), "bridge": int(sh.get("bridge", -1)), "got": false})
 	bridge_open = bool(layout.get("bridge_starts_open", true))
 	bridge_anim = 1.0 if bridge_open else 0.0
 	gate_open = not bool(layout.get("has_gate", false))
@@ -132,6 +157,7 @@ func _ready() -> void:
 			"pos": Vector2(c["start"]),
 			"target": Vector2(c["target"]),
 			"purpose": str(c["purpose"]),
+			"zone": int(c.get("zone", 0)),
 			"locked": false,
 		})
 
@@ -141,6 +167,8 @@ func _ready() -> void:
 			"id": int(s["id"]),
 			"pos": Vector2(s["pos"]),
 			"purpose": str(s["purpose"]),
+			"zone": int(s.get("zone", 0)),
+			"lever": bool(s.get("lever", false)),
 			"active": false,
 		})
 
@@ -182,6 +210,8 @@ func _ready() -> void:
 	_build_hud()
 	_init_ambient_particles()
 	refresh_control_mode_ui()
+	# P22：開場動物求救
+	_show_banner("%s：%s" % [level_info["animal"], GameData.animal_plea(level_id)], 4.2)
 
 func _exit_tree() -> void:
 	if NetworkManager.message_received.is_connected(_on_net_msg):
@@ -195,7 +225,7 @@ func _build_world() -> void:
 	# 1. Backdrop ColorRect so even ultra-wide screens show chapter sky color
 	var sky_rect := ColorRect.new()
 	sky_rect.position = Vector2(-600, -600)
-	sky_rect.size = Vector2(GameData.WORLD_W + 1200.0, GameData.WORLD_H + 1200.0)
+	sky_rect.size = Vector2(GameData.WORLD_W + 1200.0, world_h + 1200.0)
 	sky_rect.color = chapter_info.get("sky_color", Color(0.56, 0.82, 0.98))
 	sky_rect.z_index = -10
 	# P19：天空底色只是背景，不能攔截點擊
@@ -203,17 +233,27 @@ func _build_world() -> void:
 	add_child(sky_rect)
 
 	# 2. Pre-rendered 2.5D clay miniature floating island background (1440x2560 world)
-	bg_sprite = Sprite2D.new()
-	bg_sprite.texture = load(str(chapter_info["bg_path"]))
-	bg_sprite.centered = true
-	bg_sprite.position = Vector2(GameData.WORLD_W * 0.5, GameData.WORLD_H * 0.5)
-	bg_sprite.flip_h = bool(layout.get("mirrored", false))
-	if bg_sprite.texture:
-		var sx := GameData.WORLD_W / float(bg_sprite.texture.get_width())
-		var sy := GameData.WORLD_H / float(bg_sprite.texture.get_height())
-		bg_sprite.scale = Vector2(sx, sy)
-	bg_sprite.z_index = 0
-	add_child(bg_sprite)
+	# P22：每座島一張背景，上下疊放；圖的上下緣淡出到天空色，接縫看不出來；相鄰兩座島左右相反，看起來不重複
+	var fade_shader := Shader.new()
+	fade_shader.code = "shader_type canvas_item;\nuniform float fade = 0.09;\nvoid fragment() {\n\tvec4 c = texture(TEXTURE, UV);\n\tfloat a = smoothstep(0.0, fade, UV.y) * smoothstep(0.0, fade, 1.0 - UV.y);\n\tCOLOR = vec4(c.rgb, c.a * a);\n}\n"
+	for z in range(zones):
+		var bgs := Sprite2D.new()
+		bgs.texture = load(str(chapter_info["bg_path"]))
+		bgs.centered = true
+		bgs.position = Vector2(GameData.WORLD_W * 0.5, GameData.WORLD_H * 0.5 + GameData.zone_offset(z, zones))
+		bgs.flip_h = bool(layout.get("mirrored", false)) != (z % 2 == 1)
+		if bgs.texture:
+			var sx := GameData.WORLD_W / float(bgs.texture.get_width())
+			var sy := GameData.WORLD_H / float(bgs.texture.get_height())
+			bgs.scale = Vector2(sx, sy)
+		if zones > 1:
+			var mat := ShaderMaterial.new()
+			mat.shader = fade_shader
+			bgs.material = mat
+		bgs.z_index = 0
+		add_child(bgs)
+		if z == 0:
+			bg_sprite = bgs
 
 	# 3. Ground interactive layer (plates, bridge, gate, crate targets, seq pads, ripples, shadows)
 	ground_fx_layer = Node2D.new()
@@ -296,12 +336,13 @@ func _build_world() -> void:
 
 	# 7. Camera2D (starts in Overview 0.5x -> smooth follow 0.92x)
 	cam = Camera2D.new()
-	cam.position = Vector2(GameData.WORLD_W * 0.5, GameData.WORLD_H * 0.5)
+	# P22：開場先看最上面那座島（動物在那裡），再慢慢往下移到姊弟身上
+	cam.position = Vector2(GameData.WORLD_W * 0.5, GameData.WORLD_H * 0.5 + GameData.zone_offset(zones - 1, zones))
 	cam.zoom = Vector2(0.50, 0.50)
 	cam.limit_left = 0
 	cam.limit_top = 0
 	cam.limit_right = int(GameData.WORLD_W)
-	cam.limit_bottom = int(GameData.WORLD_H)
+	cam.limit_bottom = int(world_h)
 	cam.enabled = true
 	add_child(cam)
 	cam.make_current()
@@ -352,10 +393,10 @@ func _init_ambient_particles() -> void:
 	ambient_particles.clear()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = level_seed + 77
-	for i in range(24):
+	for i in range(24 * zones):
 		ambient_particles.append({
 			"x": rng.randf_range(120.0, GameData.WORLD_W - 120.0),
-			"y": rng.randf_range(400.0, GameData.WORLD_H - 360.0),
+			"y": rng.randf_range(400.0, world_h - 360.0),
 			"r": rng.randf_range(3.0, 6.5),
 			"spd": rng.randf_range(14.0, 32.0),
 			"phase": rng.randf_range(0.0, TAU),
@@ -410,8 +451,13 @@ func _build_hud() -> void:
 	timer_pill.custom_minimum_size = Vector2(126, 0)
 	timer_pill.add_theme_stylebox_override("panel", UiTheme.box(Color(1.0, 0.98, 0.93, 0.95), Color(0.86, 0.72, 0.50), 22, 10, 8, 3))
 	top_row.add_child(timer_pill)
-	timer_lbl = UiTheme.make_label(_fmt_time(time_left), 26, true, Color(0.24, 0.38, 0.18), HORIZONTAL_ALIGNMENT_CENTER)
-	timer_pill.add_child(timer_lbl)
+	var timer_vb := VBoxContainer.new()
+	timer_vb.add_theme_constant_override("separation", 0)
+	timer_pill.add_child(timer_vb)
+	timer_lbl = UiTheme.make_label(_fmt_time(play_time), 24, true, Color(0.24, 0.38, 0.18), HORIZONTAL_ALIGNMENT_CENTER)
+	timer_vb.add_child(timer_lbl)
+	star_lbl = UiTheme.make_label("★★★", 18, true, Color(0.96, 0.66, 0.10), HORIZONTAL_ALIGNMENT_CENTER)
+	timer_vb.add_child(star_lbl)
 
 	# Overview / Follow Toggle Button
 	btn_cam = UiTheme.make_button("跟隨", Color(0.88, 0.95, 1.0, 0.95), Color(0.18, 0.32, 0.48), 18, 56)
@@ -437,8 +483,17 @@ func _build_hud() -> void:
 	var hint_pill := PanelContainer.new()
 	hint_pill.add_theme_stylebox_override("panel", UiTheme.box(Color(0.16, 0.22, 0.18, 0.72), Color(1.0, 0.96, 0.84, 0.35), 16, 12, 6, 1))
 	top_vb.add_child(hint_pill)
-	status_lbl = UiTheme.make_label(_build_objective_text(), 16, true, Color(1.0, 0.98, 0.92), HORIZONTAL_ALIGNMENT_CENTER)
+	status_lbl = UiTheme.make_label(_build_objective_text(), 17, true, Color(1.0, 0.98, 0.92), HORIZONTAL_ALIGNMENT_CENTER)
 	hint_pill.add_child(status_lbl)
+
+	# P22：動物台詞／提示橫幅（幾秒後自動消失）
+	banner_panel = PanelContainer.new()
+	banner_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	banner_panel.add_theme_stylebox_override("panel", UiTheme.box(Color(1.0, 0.97, 0.86, 0.96), Color(0.96, 0.66, 0.30), 26, 16, 10, 3))
+	banner_panel.visible = false
+	top_vb.add_child(banner_panel)
+	banner_lbl = UiTheme.make_label("", 22, true, Color(0.46, 0.24, 0.10), HORIZONTAL_ALIGNMENT_CENTER)
+	banner_panel.add_child(banner_lbl)
 
 	# Bottom Action Bar
 	var bot_margin := MarginContainer.new()
@@ -512,11 +567,55 @@ func refresh_control_mode_ui() -> void:
 		# P10：搖桿跟著螢幕高度放在底部按鈕列上方
 		joy_base.position = Vector2(36, get_viewport().get_visible_rect().size.y - 300.0)
 
+func _show_banner(text: String, seconds: float = 3.5) -> void:
+	if banner_panel == null:
+		return
+	banner_lbl.text = text
+	banner_panel.visible = true
+	banner_t = seconds
+
+func _refresh_timer_ui() -> void:
+	if timer_lbl == null:
+		return
+	timer_lbl.text = _fmt_time(play_time)
+	var stars := GameData.stars_for(level_id, int(play_time))
+	star_lbl.text = "★".repeat(stars) + "☆".repeat(3 - stars)
+	var col := Color(0.24, 0.38, 0.18) if stars == 3 else (Color(0.70, 0.42, 0.08) if stars == 2 else Color(0.46, 0.40, 0.36))
+	timer_lbl.add_theme_color_override("font_color", col)
+
 func _fmt_time(sec: float) -> String:
 	var s := maxi(0, int(ceil(sec)))
 	return "%02d:%02d" % [s / 60, s % 60]
 
 func _build_objective_text() -> String:
+	# P22：顯示目前所在那座島要做的事（字短、7 歲看得懂）
+	var z := _zone_index_of(char_pos[active_char]) if zone_centers.size() > 0 else 0
+	var shard_txt := "  ｜  碎片 %d/3" % _shards_got() if shards.size() > 0 else ""
+	if z < zones - 1:
+		var todo: Array[String] = []
+		if z == 0 and not bridge_open:
+			todo.append("放下橋")
+		var crate_left := 0
+		var sw_left := 0
+		var lever_left := 0
+		for c in crates:
+			if int(c["zone"]) == z and not c["locked"]:
+				crate_left += 1
+		for s in switches:
+			if int(s["zone"]) == z and not s["active"]:
+				if bool(s["lever"]):
+					lever_left += 1
+				else:
+					sw_left += 1
+		if crate_left > 0:
+			todo.append("推木箱")
+		if sw_left > 0:
+			todo.append("轉開關")
+		if lever_left > 0:
+			todo.append("拉彩虹拉桿")
+		if todo.is_empty():
+			return "牽著手，走彩虹橋到上面的島！" + shard_txt
+		return "第 %d 座島：%s" % [z + 1, "、".join(todo)] + shard_txt
 	var parts: Array[String] = []
 	if not bridge_open:
 		parts.append("先開啟中央橋樑")
@@ -534,8 +633,39 @@ func _build_objective_text() -> String:
 		if lit_c < beacons.size():
 			parts.append("點亮星柱/鏡子 %d/%d" % [lit_c, beacons.size()])
 	if parts.is_empty():
-		parts.append("姊弟同時踩上粉紅＆天藍踏板，救出%s！" % level_info["animal"])
-	return "  ｜  ".join(parts)
+		parts.append("兩人同時踩粉紅和天藍踏板，救出%s！" % level_info["animal"])
+	return "  ｜  ".join(parts) + shard_txt
+
+func _shards_got() -> int:
+	var n := 0
+	for sh in shards:
+		if bool(sh["got"]):
+			n += 1
+	return n
+
+func _shard_visible(sh: Dictionary) -> bool:
+	if bool(sh["got"]):
+		return false
+	var bi := int(sh["bridge"])
+	if bi >= 0 and bi < sky_bridges.size() and float(sky_bridges[bi]["anim"]) < 0.95:
+		return false
+	var ci := int(sh["under_crate"])
+	if ci >= 0 and ci < crates.size():
+		# 藏在木箱底下：木箱推開才看得到
+		return Vector2(crates[ci]["pos"]).distance_to(sh["pos"]) > 70.0
+	return true
+
+func _collect_shard(i: int, from_net: bool = false) -> void:
+	if i < 0 or i >= shards.size() or bool(shards[i]["got"]):
+		return
+	shards[i]["got"] = true
+	AudioManager.play_sfx("shard")
+	if NetworkManager.is_connected_peer and not from_net:
+		NetworkManager.send_msg("shard", {"id": i})
+	var n := _shards_got()
+	_show_banner("找到星光碎片！%d / 3" % n + ("  全部找到了！" if n == 3 else ""), 2.5)
+	if status_lbl:
+		status_lbl.text = _build_objective_text()
 
 # ==============================================================================
 # Input Handling (Tap-to-Move + Virtual Joystick + Keyboard)
@@ -613,6 +743,10 @@ func _on_switch_char() -> void:
 func _on_toggle_hand() -> void:
 	if state != "playing":
 		return
+	# P22：在彩虹橋上不能放手
+	if holding_hands and (_on_any_bridge(char_pos[0]) or _on_any_bridge(char_pos[1])):
+		_block_msg("在彩虹橋上不能放手！")
+		return
 	holding_hands = not holding_hands
 	AudioManager.play_sfx("handhold")
 	btn_hand.text = "牽手中 ♥" if holding_hands else "牽手跟隨"
@@ -654,18 +788,15 @@ func _process(delta: float) -> void:
 
 	if state == "playing" and not preview_frozen:
 		# Countdown timer
-		time_left = maxf(0.0, time_left - delta)
-		timer_lbl.text = _fmt_time(time_left)
-		if time_left <= 30.0:
-			var pulse := 0.5 + 0.5 * sin(elapsed * 8.0)
-			timer_lbl.add_theme_color_override("font_color", Color(0.85, 0.16 + pulse * 0.12, 0.16))
-		if time_left <= 0.0:
-			# P7：連線時由房主判定時間到，加入方等房主通知
-			if _is_authority():
-				if NetworkManager.is_connected_peer:
-					NetworkManager.send_msg("timeout", {})
-				_trigger_timeout()
-				return
+		# P22：正數計時，依時間顯示目前可拿到的星星（時間到不會失敗）
+		play_time += delta
+		_refresh_timer_ui()
+		if banner_t > 0.0:
+			banner_t -= delta
+			if banner_t <= 0.0 and banner_panel:
+				banner_panel.visible = false
+		if block_msg_t > 0.0:
+			block_msg_t -= delta
 
 		# Intro overview countdown -> smooth zoom to gameplay follow
 		if intro_overview_timer > 0.0:
@@ -693,10 +824,12 @@ func _process(delta: float) -> void:
 				time_sync_accum += delta
 				if time_sync_accum >= 1.0:
 					time_sync_accum = 0.0
-					NetworkManager.send_msg("time", {"left": time_left })
+					NetworkManager.send_msg("time", {"left": play_time })
 
 	# Smooth animations
 	bridge_anim = move_toward(bridge_anim, 1.0 if bridge_open else 0.0, delta * 2.4)
+	for sb in sky_bridges:
+		sb["anim"] = move_toward(float(sb["anim"]), 1.0 if bool(sb["open"]) else 0.0, delta * 0.9)
 	gate_anim = move_toward(gate_anim, 1.0 if gate_open else 0.0, delta * 2.4)
 	pink_depress = move_toward(pink_depress, 1.0 if pink_pressed else 0.0, delta * 7.0)
 	blue_depress = move_toward(blue_depress, 1.0 if blue_pressed else 0.0, delta * 7.0)
@@ -732,7 +865,7 @@ func _update_movement(delta: float) -> void:
 	if dir.length() > 0.05:
 		char_facing_left[active_char] = dir.x < -0.05
 		char_walk_phase[active_char] += delta * 13.0
-		var next_p := _clamp_to_island(char_pos[active_char] + char_vel[active_char] * delta, char_pos[active_char])
+		var next_p := _clamp_to_island(char_pos[active_char] + char_vel[active_char] * delta, char_pos[active_char], active_char)
 		_try_push_crates(char_pos[active_char], next_p, delta)
 		char_pos[active_char] = next_p
 		if randf() < delta * 10.0:
@@ -755,35 +888,108 @@ func _update_movement(delta: float) -> void:
 				char_vel[other] = fdir * (MOVE_SPEED * 0.96)
 				char_facing_left[other] = fdir.x < -0.05
 				char_walk_phase[other] += delta * 12.0
-				char_pos[other] = _clamp_to_island(char_pos[other] + char_vel[other] * delta, char_pos[other])
+				char_pos[other] = _clamp_to_island(char_pos[other] + char_vel[other] * delta, char_pos[other], other)
 			else:
 				char_vel[other] = Vector2.ZERO
 		else:
 			char_vel[other] = Vector2.ZERO
 
-func _clamp_to_island(p: Vector2, prev_p: Vector2) -> Vector2:
-	# 1. Elliptical walkable island surface clamp
-	var rel := p - GameData.ISLAND_CENTER
-	var nx := rel.x / GameData.ISLAND_RX
-	var ny := rel.y / GameData.ISLAND_RY
-	var d2 := nx * nx + ny * ny
-	if d2 > 1.0:
-		var s := 1.0 / sqrt(d2)
-		p = GameData.ISLAND_CENTER + Vector2(rel.x * s, rel.y * s)
+# P22：可以走的範圍 = 每座島的橢圓 ＋ 已出現的彩虹橋
+# who：移動的是哪個角色（0／1），木箱傳 -1；allow_bridge：木箱不能推上彩虹橋
+func _clamp_to_island(p: Vector2, prev_p: Vector2, who: int = -1, allow_bridge: bool = true) -> Vector2:
+	# 已經在彩虹橋上：左右不能超出橋面（沿著橋滑動，不會卡住）
+	if allow_bridge and _on_any_bridge(prev_p):
+		p.x = clampf(p.x, GameData.ISLAND_CENTER.x - GameData.SKY_BRIDGE_HALF_W, GameData.ISLAND_CENTER.x + GameData.SKY_BRIDGE_HALF_W)
+	if _zone_at(p) < 0:
+		var bi := _bridge_at(p) if allow_bridge else -1
+		if bi >= 0 and bool(sky_bridges[bi]["open"]):
+			# 彩虹橋上：要牽手，而且不能離夥伴太遠
+			if who >= 0 and not _can_walk_bridge(who, p, prev_p):
+				return prev_p
+			p.x = clampf(p.x, GameData.ISLAND_CENTER.x - GameData.SKY_BRIDGE_HALF_W, GameData.ISLAND_CENTER.x + GameData.SKY_BRIDGE_HALF_W)
+			return p
+		# 1. Elliptical walkable island surface clamp（夾回目前所在的那座島）
+		var z := _zone_at(prev_p)
+		if z < 0:
+			z = _zone_index_of(prev_p)
+			if _bridge_at(prev_p) >= 0 and bool(sky_bridges[_bridge_at(prev_p)]["open"]):
+				# 本來就在橋上、這一步走出橋外：留在原地
+				return prev_p
+		var center: Vector2 = zone_centers[z]
+		var rel := p - center
+		var nx := rel.x / GameData.ISLAND_RX
+		var ny := rel.y / GameData.ISLAND_RY
+		var d2 := nx * nx + ny * ny
+		if d2 > 1.0:
+			var s := 1.0 / sqrt(d2)
+			p = center + Vector2(rel.x * s, rel.y * s)
 
-	# 2. Central stream barrier when bridge is retracted
+	# 2. Central stream barrier when bridge is retracted（第一座島）
+	var stream_y := float(layout.get("stream_y", GameData.STREAM_Y))
 	if not bridge_open:
-		if prev_p.y >= GameData.STREAM_Y + 34.0 and p.y < GameData.STREAM_Y + 34.0:
-			p.y = GameData.STREAM_Y + 34.0
-		elif prev_p.y <= GameData.STREAM_Y - 34.0 and p.y > GameData.STREAM_Y - 34.0:
-			p.y = GameData.STREAM_Y - 34.0
+		if prev_p.y >= stream_y + 34.0 and p.y < stream_y + 34.0:
+			p.y = stream_y + 34.0
+		elif prev_p.y <= stream_y - 34.0 and p.y > stream_y - 34.0:
+			p.y = stream_y - 34.0
 
-	# 3. North gate barrier when gate is locked
+	# 3. North gate barrier when gate is locked（最後一座島）
+	var gate_y := float(layout.get("gate_y", GameData.GATE_Y))
 	if not gate_open:
-		if prev_p.y >= GameData.GATE_Y + 26.0 and p.y < GameData.GATE_Y + 26.0:
-			p.y = GameData.GATE_Y + 26.0
+		if prev_p.y >= gate_y + 26.0 and p.y < gate_y + 26.0:
+			p.y = gate_y + 26.0
 
 	return p
+
+# 點在哪座島的橢圓裡（都不在就回傳 -1）
+func _zone_at(p: Vector2) -> int:
+	for z in range(zone_centers.size()):
+		var rel := p - zone_centers[z]
+		var nx := rel.x / GameData.ISLAND_RX
+		var ny := rel.y / GameData.ISLAND_RY
+		if nx * nx + ny * ny <= 1.0:
+			return z
+	return -1
+
+# 離哪座島最近（用高度判斷）
+func _zone_index_of(p: Vector2) -> int:
+	var best := 0
+	var best_d := INF
+	for z in range(zone_centers.size()):
+		var dd := absf(p.y - zone_centers[z].y)
+		if dd < best_d:
+			best_d = dd
+			best = z
+	return best
+
+func _bridge_at(p: Vector2) -> int:
+	for i in range(sky_bridges.size()):
+		var sb: Dictionary = sky_bridges[i]
+		if absf(p.x - GameData.ISLAND_CENTER.x) <= GameData.SKY_BRIDGE_HALF_W + 2.0 and p.y <= float(sb["y_bottom"]) + 40.0 and p.y >= float(sb["y_top"]) - 40.0:
+			return i
+	return -1
+
+func _on_any_bridge(p: Vector2) -> bool:
+	return _zone_at(p) < 0 and _bridge_at(p) >= 0
+
+const BRIDGE_PARTNER_DIST: float = 200.0
+
+func _can_walk_bridge(who: int, p: Vector2, prev_p: Vector2) -> bool:
+	if not holding_hands:
+		_block_msg("彩虹橋好高！要牽著手才敢走喔")
+		return false
+	var other := char_pos[1 - who]
+	var nd := p.distance_to(other)
+	if nd > BRIDGE_PARTNER_DIST and nd > prev_p.distance_to(other):
+		_block_msg("等等夥伴！要一起走")
+		return false
+	return true
+
+func _block_msg(text: String) -> void:
+	if block_msg_t > 0.0:
+		return
+	block_msg_t = 2.5
+	AudioManager.play_sfx("wrong")
+	_show_banner(text, 2.2)
 
 func _try_push_crates(old_p: Vector2, new_p: Vector2, delta: float) -> void:
 	var move_dir := new_p - old_p
@@ -795,7 +1001,7 @@ func _try_push_crates(old_p: Vector2, new_p: Vector2, delta: float) -> void:
 		var cpos: Vector2 = crates[i]["pos"]
 		if new_p.distance_to(cpos) < 74.0:
 			var push_v := (cpos - new_p).normalized()
-			var next_c := _clamp_to_island(cpos + push_v * (MOVE_SPEED * 0.85 * delta), cpos)
+			var next_c := _clamp_to_island(cpos + push_v * (MOVE_SPEED * 0.85 * delta), cpos, -1, false)
 			crates[i]["pos"] = next_c
 			if next_c.distance_to(crates[i]["target"]) < 42.0:
 				crates[i]["pos"] = crates[i]["target"]
@@ -840,12 +1046,36 @@ func _recompute_mechanisms() -> void:
 			gate_open = true
 			AudioManager.play_sfx("connect")
 
+	# P22：一座島上的機關全部完成 → 通往上一座島的彩虹橋出現
+	for sb in sky_bridges:
+		if bool(sb["open"]):
+			continue
+		if _zone_done(int(sb["from"])):
+			sb["open"] = true
+			AudioManager.play_sfx("skill")
+			_show_banner("彩虹橋出現了！牽著手一起走過去吧！", 4.0)
+
 	if status_lbl:
 		status_lbl.text = _build_objective_text()
+
+# 某座島上的木箱、開關都完成了沒（第一座島還要中央橋已放下）
+func _zone_done(z: int) -> bool:
+	if z == 0 and not bridge_open:
+		return false
+	for c in crates:
+		if int(c["zone"]) == z and not c["locked"]:
+			return false
+	for s in switches:
+		if int(s["zone"]) == z and not s["active"]:
+			return false
+	return true
 
 func _all_prereqs_met() -> bool:
 	if not bridge_open or not gate_open:
 		return false
+	for sb in sky_bridges:
+		if not bool(sb["open"]):
+			return false
 	for c in crates:
 		if not c["locked"]: return false
 	for s in switches:
@@ -882,6 +1112,25 @@ func _update_puzzles(_delta: float) -> void:
 					_send_seq_state()
 				break
 
+	# P22：撿碎片（兩人都可以撿）
+	for i in range(shards.size()):
+		if _shard_visible(shards[i]):
+			if char_pos[0].distance_to(shards[i]["pos"]) < 54.0 or char_pos[1].distance_to(shards[i]["pos"]) < 54.0:
+				_collect_shard(i)
+
+	# P22：走到新的島上時顯示橫幅
+	var cz := _zone_at(char_pos[active_char])
+	if cz >= 0 and cz != last_zone:
+		last_zone = cz
+		if status_lbl:
+			status_lbl.text = _build_objective_text()
+		if cz > visited_zone:
+			visited_zone = cz
+			if cz == zones - 1:
+				_show_banner("%s：我在這裡！快來救我！" % level_info["animal"], 3.5)
+			else:
+				_show_banner("來到第 %d 座島！" % (cz + 1), 2.5)
+
 	# Twin pressure plates (either sibling can stand on either plate, must press both simultaneously)
 	var p_pos: Vector2 = layout["pink_plate_pos"]
 	var b_pos: Vector2 = layout["blue_plate_pos"]
@@ -899,10 +1148,11 @@ func _trigger_clear(forced_used_sec: int = -1) -> void:
 	state = "cleared"
 	# P14：原本播放不存在的 "victory"，改用已有的救援音效
 	AudioManager.play_sfx("rescue")
-	var used_sec := forced_used_sec if forced_used_sec >= 0 else int(round(float(level_info["time_limit"]) - time_left))
+	var used_sec := forced_used_sec if forced_used_sec >= 0 else int(round(play_time))
 	if NetworkManager.is_connected_peer and _is_authority():
 		NetworkManager.send_msg("clear", {"used": used_sec})
 	SaveManager.record_level_clear(level_id, used_sec)
+	SaveManager.record_level_shards(level_id, _shards_got())
 	if NetworkManager.is_connected_peer:
 		NetworkManager.send_msg("sync_slot", {"slot_idx": SaveManager.active_slot, "slot": SaveManager.get_current_slot()})
 
@@ -999,13 +1249,17 @@ func _update_camera(delta: float) -> void:
 	var target_pos: Vector2
 	var target_zoom: Vector2
 	if overview_mode:
-		target_pos = Vector2(GameData.WORLD_W * 0.5, GameData.WORLD_H * 0.5)
+		# 全景：看目前所在的那座島（開場前半段看最上面的島）
+		var oz := _zone_index_of(char_pos[active_char])
+		if intro_overview_timer > 1.7:
+			oz = zones - 1
+		target_pos = Vector2(GameData.WORLD_W * 0.5, GameData.WORLD_H * 0.5 + GameData.zone_offset(oz, zones))
 		target_zoom = Vector2(0.50, 0.50)
 	else:
 		target_pos = (char_pos[0] + char_pos[1]) * 0.5 if holding_hands else char_pos[active_char]
 		# Keep camera nicely centered on the floating island
 		target_pos.x = clampf(target_pos.x, 380.0, GameData.WORLD_W - 380.0)
-		target_pos.y = clampf(target_pos.y, 680.0, GameData.WORLD_H - 680.0)
+		target_pos.y = clampf(target_pos.y, 680.0, world_h - 680.0)
 		target_zoom = Vector2(0.92, 0.92)
 
 	var t := clampf(delta * 4.5, 0.0, 1.0)
@@ -1024,6 +1278,35 @@ func _draw_ellipse(canvas: Node2D, center: Vector2, rx: float, ry: float, col: C
 
 func _draw_ground_fx() -> void:
 	var c := ground_fx_layer
+
+	# P22：島與島之間的彩虹橋（從下往上長出來）；還沒出現時只有閃閃的虛線
+	var rainbow := [Color(0.98, 0.42, 0.42), Color(0.99, 0.66, 0.32), Color(0.99, 0.88, 0.36), Color(0.52, 0.86, 0.46), Color(0.40, 0.72, 0.98), Color(0.60, 0.50, 0.94)]
+	var cx := GameData.ISLAND_CENTER.x
+	var hw := GameData.SKY_BRIDGE_HALF_W
+	for sb in sky_bridges:
+		var yb := float(sb["y_bottom"]) + 30.0
+		var yt := float(sb["y_top"]) - 30.0
+		var an := float(sb["anim"])
+		if an < 0.99:
+			var dash_a := 0.35 + 0.25 * sin(elapsed * 3.0)
+			var yy := yb
+			while yy > yt:
+				c.draw_line(Vector2(cx - hw, yy), Vector2(cx - hw, yy - 26.0), Color(1, 1, 1, dash_a), 4.0)
+				c.draw_line(Vector2(cx + hw, yy), Vector2(cx + hw, yy - 26.0), Color(1, 1, 1, dash_a), 4.0)
+				yy -= 52.0
+		if an > 0.01:
+			var top := yb - (yb - yt) * an
+			c.draw_rect(Rect2(cx - hw - 8.0, top, hw * 2.0 + 16.0, yb - top), Color(1.0, 1.0, 1.0, 0.55))
+			var stripe_w := hw * 2.0 / float(rainbow.size())
+			for i in range(rainbow.size()):
+				c.draw_rect(Rect2(cx - hw + stripe_w * i, top, stripe_w + 0.5, yb - top), rainbow[i])
+			# 欄杆與雲朵
+			c.draw_line(Vector2(cx - hw - 6.0, top), Vector2(cx - hw - 6.0, yb), Color(1, 1, 1, 0.95), 6.0)
+			c.draw_line(Vector2(cx + hw + 6.0, top), Vector2(cx + hw + 6.0, yb), Color(1, 1, 1, 0.95), 6.0)
+			for k in range(3):
+				var ky := yb - 30.0 - (yb - top) * (float(k) + 0.5) / 3.0
+				c.draw_circle(Vector2(cx - hw - 26.0, ky), 22.0, Color(1, 1, 1, 0.85))
+				c.draw_circle(Vector2(cx + hw + 26.0, ky + 40.0), 20.0, Color(1, 1, 1, 0.85))
 
 	# 1. Central retractable bridge overlay (if level has retractable bridge)
 	if not bool(layout.get("bridge_starts_open", true)):
@@ -1078,6 +1361,15 @@ func _draw_ground_fx() -> void:
 	# 5. Twin Glowing Pressure Plates (Pink + Sky Blue)
 	_draw_pressure_plate(c, layout["pink_plate_pos"], Color(1.0, 0.45, 0.62), pink_pressed, pink_depress)
 	_draw_pressure_plate(c, layout["blue_plate_pos"], Color(0.32, 0.76, 1.0), blue_pressed, blue_depress)
+
+	# P22：星光碎片（閃亮的小星星，上下浮動）
+	for sh in shards:
+		if _shard_visible(sh):
+			var sp: Vector2 = Vector2(sh["pos"]) + Vector2(0, -26.0 + sin(elapsed * 3.2 + float(sh["id"])) * 7.0)
+			var tw := 0.6 + 0.4 * sin(elapsed * 6.0 + float(sh["id"]) * 2.0)
+			c.draw_circle(sp, 30.0, Color(0.70, 0.92, 1.0, 0.25 * tw))
+			_draw_star(c, sp, 20.0, 9.0, Color(0.62, 0.90, 1.0))
+			_draw_star(c, sp, 11.0, 5.0, Color(1.0, 1.0, 1.0, 0.95))
 
 	# 6. Tap-to-move glowing concentric ripple
 	if ripple_t < 0.85:
@@ -1146,6 +1438,12 @@ func _draw_switch(c: Node2D, idx: int) -> void:
 	var tip := Vector2(sin(ang) * 42.0, -42.0 - cos(ang) * 42.0)
 	c.draw_line(Vector2(0, -42), tip, Color(0.45, 0.30, 0.18), 8.0)
 	var orb_col := Color(0.42, 0.96, 0.54) if active else Color(1.0, 0.48, 0.38)
+	if bool(switches[idx]["lever"]):
+		# P22：彩虹拉桿：底座上有小彩虹，球會變色
+		orb_col = Color.from_hsv(fmod(elapsed * 0.25, 1.0), 0.55, 1.0) if not active else Color(1.0, 0.92, 0.50)
+		var cols := [Color(0.98, 0.42, 0.42), Color(0.99, 0.80, 0.36), Color(0.52, 0.86, 0.46), Color(0.40, 0.72, 0.98)]
+		for k in range(cols.size()):
+			c.draw_arc(Vector2(0, -20), 30.0 - float(k) * 5.0, PI, TAU, 16, cols[k], 4.0)
 	c.draw_circle(tip, 15.0, orb_col)
 	c.draw_circle(tip + Vector2(-4, -4), 5.0, Color(1, 1, 1, 0.75))
 
@@ -1229,7 +1527,7 @@ func _draw_beams_and_fx() -> void:
 	# Ambient floating chapter particles (fireflies / petals / stars)
 	var pcol: Color = chapter_info.get("particle_color", Color(1.0, 0.96, 0.72, 0.75))
 	for p in ambient_particles:
-		var py := fmod(float(p["y"]) - elapsed * float(p["spd"]) + GameData.WORLD_H, GameData.WORLD_H)
+		var py := fmod(float(p["y"]) - elapsed * float(p["spd"]) + world_h, world_h)
 		var px := float(p["x"]) + sin(elapsed * 1.4 + float(p["phase"])) * 16.0
 		var a := 0.35 + 0.50 * (0.5 + 0.5 * sin(elapsed * 2.6 + float(p["phase"])))
 		c.draw_circle(Vector2(px, py), float(p["r"]) * 2.0, Color(pcol.r, pcol.g, pcol.b, a * 0.28))
@@ -1349,8 +1647,19 @@ func _open_clear_modal(used_sec: int) -> void:
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 14)
 	card.add_child(vb)
-	vb.add_child(UiTheme.make_label("★ 過關成功！救出%s！ ★" % level_info["animal"], 30, true, Color(0.76, 0.42, 0.08), HORIZONTAL_ALIGNMENT_CENTER))
-	vb.add_child(UiTheme.make_label("通關用時：%02d:%02d  ｜  解法 %s" % [used_sec / 60, used_sec % 60, layout["seed_tag"]], 21, true, Color(0.30, 0.46, 0.20), HORIZONTAL_ALIGNMENT_CENTER))
+	vb.add_child(UiTheme.make_label("過關成功！救出%s！" % level_info["animal"], 30, true, Color(0.76, 0.42, 0.08), HORIZONTAL_ALIGNMENT_CENTER))
+	# P22：星星評分與碎片
+	var stars := GameData.stars_for(level_id, used_sec)
+	vb.add_child(UiTheme.make_label("★".repeat(stars) + "☆".repeat(3 - stars), 54, true, Color(0.98, 0.70, 0.12), HORIZONTAL_ALIGNMENT_CENTER))
+	var tg := GameData.star_targets(level_id)
+	var next_tip := ""
+	if stars < 3:
+		var goal := tg[0] if stars == 2 else tg[1]
+		next_tip = "  ｜  %02d:%02d 內有 %d 顆星" % [goal / 60, goal % 60, stars + 1]
+	vb.add_child(UiTheme.make_label("用時 %02d:%02d%s" % [used_sec / 60, used_sec % 60, next_tip], 21, true, Color(0.30, 0.46, 0.20), HORIZONTAL_ALIGNMENT_CENTER))
+	var got := _shards_got()
+	vb.add_child(UiTheme.make_label("星光碎片 %d / 3%s" % [got, "  全部找到了！" if got == 3 else ""], 21, true, Color(0.22, 0.48, 0.70), HORIZONTAL_ALIGNMENT_CENTER))
+	vb.add_child(UiTheme.make_label("%s：謝謝芯芯和星星！" % level_info["animal"], 22, true, Color(0.62, 0.30, 0.36), HORIZONTAL_ALIGNMENT_CENTER))
 	vb.add_child(UiTheme.make_label(str(level_info["animal_bio"]), 18, false, Color(0.44, 0.30, 0.18), HORIZONTAL_ALIGNMENT_CENTER))
 
 	if level_id < GameData.LEVELS.size():
@@ -1432,11 +1741,11 @@ func _on_net_msg(msg: Dictionary) -> void:
 		if state == "playing" or state == "paused" or state == "net_wait":
 			modal_overlay.visible = false
 			state = "playing"
-			time_left = 0.0
+			play_time = 0.0
 			_trigger_timeout()
 	elif t == "time":
 		if not NetworkManager.is_host and state == "playing":
-			time_left = maxf(0.0, float(d.get("left", time_left)))
+			play_time = maxf(0.0, float(d.get("left", play_time)))
 	elif t == "pause":
 		if bool(d.get("on", false)):
 			_open_pause_modal(true)
@@ -1445,6 +1754,8 @@ func _on_net_msg(msg: Dictionary) -> void:
 			state = "playing"
 	elif t == "sync_state":
 		_apply_snapshot(d)
+	elif t == "shard":
+		_collect_shard(int(d.get("id", -1)), true)
 	elif t == "hand":
 		holding_hands = bool(d.get("on", false))
 		btn_hand.text = "牽手中 ♥" if holding_hands else "牽手跟隨"
@@ -1489,7 +1800,7 @@ func setup_preview_pose(show_overview: bool = true) -> void:
 		b["lit"] = true
 	if cam:
 		if overview_mode:
-			cam.position = Vector2(GameData.WORLD_W * 0.5, GameData.WORLD_H * 0.5)
+			cam.position = Vector2(GameData.WORLD_W * 0.5, GameData.WORLD_H * 0.5 + GameData.zone_offset(zones - 1, zones))
 			cam.zoom = Vector2(0.50, 0.50)
 		else:
 			cam.position = (char_pos[0] + char_pos[1]) * 0.5 + Vector2(0, -60)
@@ -1538,7 +1849,10 @@ func _make_snapshot() -> Dictionary:
 	var lit_arr: Array = []
 	for x in seq_pads:
 		lit_arr.append(bool(x["lit"]))
-	return {"sw": sw, "bc": bc, "cr": cr, "p": seq_progress, "lit": lit_arr, "t": time_left, "h": holding_hands }
+	var sh_arr: Array = []
+	for x in shards:
+		sh_arr.append(bool(x["got"]))
+	return {"sw": sw, "bc": bc, "cr": cr, "p": seq_progress, "lit": lit_arr, "t": play_time, "h": holding_hands, "sh": sh_arr }
 
 func _apply_snapshot(d: Dictionary) -> void:
 	var sw: Array = d.get("sw", [])
@@ -1557,7 +1871,10 @@ func _apply_snapshot(d: Dictionary) -> void:
 	for i in range(mini(lit_arr.size(), seq_pads.size())):
 		seq_pads[i]["lit"] = bool(lit_arr[i])
 	seq_progress = clampi(int(d.get("p", seq_progress)), 0, seq_order.size())
-	time_left = maxf(0.0, float(d.get("t", time_left)))
+	play_time = maxf(0.0, float(d.get("t", play_time)))
+	var sh_arr: Array = d.get("sh", [])
+	for i in range(mini(sh_arr.size(), shards.size())):
+		shards[i]["got"] = bool(sh_arr[i])
 	holding_hands = bool(d.get("h", holding_hands))
 	btn_hand.text = "牽手中 ♥" if holding_hands else "牽手跟隨"
 	_recompute_mechanisms()

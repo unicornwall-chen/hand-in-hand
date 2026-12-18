@@ -264,9 +264,9 @@ func show_level_select() -> void:
 	var ivb := VBoxContainer.new()
 	ivb.add_theme_constant_override("separation", 6)
 	info_card.add_child(ivb)
-	ivb.add_child(UiTheme.make_label("第%s章：%s  ｜  限時 %s" % [ch_info["num"], ch_info["name"], ch_info["time_range"]], 24, true, Color(0.34, 0.20, 0.10)))
+	ivb.add_child(UiTheme.make_label("第%s章：%s  ｜  %d 座浮島" % [ch_info["num"], ch_info["name"], GameData.zone_count(int(GameData.LEVELS[(int(current_chapter_tab) - 1) * 4]["id"]))], 24, true, Color(0.34, 0.20, 0.10)))
 	ivb.add_child(UiTheme.make_label(str(ch_info["story"]), 18, false, Color(0.46, 0.30, 0.18)))
-	ivb.add_child(UiTheme.make_label("※ 每次從選關進入皆隨機產生全新機關解法；失敗按「再試一次」保留同一題！", 16, true, Color(0.74, 0.38, 0.18)))
+	ivb.add_child(UiTheme.make_label("※ 每次進關機關位置都不一樣；時間到不會失敗，越快星星越多！", 16, true, Color(0.74, 0.38, 0.18)))
 
 	# 4 Level Cards for the selected chapter
 	var scroll := ScrollContainer.new()
@@ -301,14 +301,19 @@ func show_level_select() -> void:
 		lvb.add_theme_constant_override("separation", 4)
 		row.add_child(lvb)
 
-		var badge := "★ 已通關" if is_cleared else "待救援"
-		lvb.add_child(UiTheme.make_label("%s  %s  【%s】" % [lvl["code"], lvl["name"], badge], 23, true, Color(0.32, 0.18, 0.10)))
-		var t_lim := int(lvl["time_limit"])
+		# P22：顯示最佳星星數與碎片
+		var badge := "待救援"
 		var bt_str := ""
 		if best_times.has(str(lid)):
 			var bs := int(best_times[str(lid)])
+			var st := GameData.stars_for(lid, bs)
+			badge = "★".repeat(st) + "☆".repeat(3 - st)
 			bt_str = "  ｜  最佳 %02d:%02d" % [bs / 60, bs % 60]
-		lvb.add_child(UiTheme.make_label("救援對象：%s  ｜  倒數 %02d:%02d%s" % [lvl["animal"], t_lim / 60, t_lim % 60, bt_str], 17, false, Color(0.48, 0.34, 0.22)))
+		elif is_cleared:
+			badge = "已通關"
+		lvb.add_child(UiTheme.make_label("%s  %s  %s" % [lvl["code"], lvl["name"], badge], 23, true, Color(0.32, 0.18, 0.10)))
+		var tg := GameData.star_targets(lid)
+		lvb.add_child(UiTheme.make_label("救援：%s  ｜  碎片 %d/3  ｜  三星 %02d:%02d 內%s" % [lvl["animal"], SaveManager.get_level_shards(lid), tg[0] / 60, tg[0] % 60, bt_str], 17, false, Color(0.48, 0.34, 0.22)))
 		lvb.add_child(UiTheme.make_label(str(lvl["hint"]), 16, false, Color(0.54, 0.40, 0.28)))
 
 		var btn_go := UiTheme.make_button("出發！", Color(0.98, 0.80, 0.38), Color(0.30, 0.18, 0.08), 22, 64)

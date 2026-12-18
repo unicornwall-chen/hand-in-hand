@@ -24,6 +24,7 @@ func _make_empty_slot(idx: int) -> Dictionary:
 		"cleared_levels": [],
 		"rescued_animals": [],
 		"best_times": {},
+		"level_shards": {},  # P22：每關找到的星光碎片最高紀錄（0～3）
 		"star_shards": 0,
 		"updated_at": "",
 	}
@@ -52,6 +53,9 @@ func _normalize_slot(raw: Dictionary, idx: int) -> Dictionary:
 	var bt = raw.get("best_times", {})
 	if bt is Dictionary:
 		s.best_times = bt.duplicate(true)
+	var ls = raw.get("level_shards", {})
+	if ls is Dictionary:
+		s.level_shards = ls.duplicate(true)
 	s.star_shards = s.rescued_animals.size()
 	s.updated_at = str(raw.get("updated_at", ""))
 	return s
@@ -135,6 +139,23 @@ func record_level_clear(level_id: int, time_used_sec: float) -> void:
 	s.updated_at = Time.get_datetime_string_from_system()
 	save_all()
 
+# P22：記錄這一關找到幾顆碎片（只保留最高）
+func record_level_shards(level_id: int, count: int) -> void:
+	var s := get_current_slot()
+	var key := str(level_id)
+	if int(s.level_shards.get(key, 0)) < count:
+		s.level_shards[key] = clampi(count, 0, 3)
+		save_all()
+
+func get_level_shards(level_id: int) -> int:
+	return int(get_current_slot().get("level_shards", {}).get(str(level_id), 0))
+
+func get_total_level_shards() -> int:
+	var n := 0
+	for v in get_current_slot().get("level_shards", {}).values():
+		n += int(v)
+	return n
+
 func get_all_rescued_across_slots() -> Array:
 	var out: Array = []
 	for s in slots:
@@ -170,6 +191,13 @@ func compare_and_merge(local_s: Dictionary, remote_s: Dictionary) -> Dictionary:
 		if not mbt.has(k) or int(rbt[k]) < int(mbt[k]):
 			mbt[k] = int(rbt[k])
 	merged.best_times = mbt
+	var lls: Dictionary = local_s.get("level_shards", {})
+	var rls: Dictionary = remote_s.get("level_shards", {})
+	var mls: Dictionary = lls.duplicate(true)
+	for k in rls.keys():
+		if int(rls[k]) > int(mls.get(k, 0)):
+			mls[k] = int(rls[k])
+	merged.level_shards = mls
 	merged.updated_at = Time.get_datetime_string_from_system()
 	return merged
 

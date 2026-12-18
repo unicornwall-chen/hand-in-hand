@@ -28,7 +28,10 @@ func _ready() -> void:
 	if sfx_count < AudioManager.SFX_PATHS.size() or not bgm.playing or bgm.volume_db < -40.0:
 		ok = false
 	main.start_level(1, 101010)
-	await _frames(150)
+	await _frames(30)
+	main.active_level.intro_overview_timer = 0.0
+	main.active_level.overview_mode = false
+	await _frames(120)
 	var lvl = main.active_level
 
 	# 1. 點地移動

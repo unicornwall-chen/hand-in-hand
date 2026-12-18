@@ -10,6 +10,9 @@ const ISLAND_RX: float = 525.0
 const ISLAND_RY: float = 500.0
 const STREAM_Y: float = 1540.0
 const GATE_Y: float = 1145.0
+# P22：一關分成上下疊起來的 2～3 座浮島，用彩虹橋連接
+const ZONE_DY: float = 2400.0  # 相鄰兩座島的垂直距離（背景圖 2560 高，只重疊天空部分）
+const SKY_BRIDGE_HALF_W: float = 64.0  # 彩虹橋半寬
 
 const CHAPTERS: Array[Dictionary] = [
 	{
@@ -325,24 +328,226 @@ static func generate_level_layout(level_id: int, level_seed: int) -> Dictionary:
 			"pos": to_world(bp.x * mx, bp.y),
 		})
 
+	# ===== P22：分配到各座島 =====
+	# 原本所有座標都是「單一島」座標；第 0 座島在最下面（出生點），最後一座島在最上面（動物籠）
+	var zones := zone_count(level_id)
+	var fz := zones - 1
+	var has_gate := bool(mech.get("gate", false))
+	var final_has_other := seq_len > 0 or num_beacons > 0
+	var gate_item_kept := false
+	# 原本控制木柵的木箱／開關：最後一座島還有其他木柵條件時，移到第一座島當彩虹橋條件；否則留一個在最後一座島控制木柵
+	for c in crates:
+		c["zone"] = 0
+		if c["purpose"] == "gate":
+			if has_gate and not final_has_other and not gate_item_kept:
+				c["zone"] = fz
+				gate_item_kept = true
+			else:
+				c["purpose"] = "rainbow"
+	for s in switches:
+		s["zone"] = 0
+		if s["purpose"] == "gate":
+			if has_gate and not final_has_other and not gate_item_kept:
+				s["zone"] = fz
+				gate_item_kept = true
+			else:
+				s["purpose"] = "rainbow"
+
+	# 每座島的物件（單一島座標），用來挑空位
+	var used_local: Array = []
+	for i in range(zones):
+		used_local.append([])
+	for c in crates:
+		used_local[c["zone"]].append(c["start"])
+		used_local[c["zone"]].append(c["target"])
+	for s in switches:
+		used_local[s["zone"]].append(s["pos"])
+	for sp in seq_pads:
+		used_local[fz].append(sp["pos"])
+	for b in beacons:
+		used_local[fz].append(b["pos"])
+	used_local[fz].append(pink_pos)
+	used_local[fz].append(blue_pos)
+	used_local[fz].append(to_world(0.0, -5.2))
+	used_local[0].append(xinxin_spawn)
+	used_local[0].append(xingxing_spawn)
+
+	var crate_slots := [
+		{"start": Vector2(-2.9, 4.2), "target": Vector2(-2.9, 3.0)},
+		{"start": Vector2(2.9, 4.3), "target": Vector2(2.9, 3.1)},
+		{"start": Vector2(-3.3, 3.6), "target": Vector2(-1.8, 3.6)},
+		{"start": Vector2(3.3, 3.7), "target": Vector2(1.8, 3.7)},
+	]
+	# 第一座島沒有木箱（第 2 關起）、以及中間的島：各加一個推木箱，當彩虹橋條件
+	var crate_zones: Array = []
+	var zone0_has_crate := false
+	for c in crates:
+		if c["zone"] == 0:
+			zone0_has_crate = true
+	if level_id >= 2 and not zone0_has_crate:
+		crate_zones.append(0)
+	for z in range(1, fz):
+		crate_zones.append(z)
+	for z in crate_zones:
+		var start_k: int = (template_idx + level_id + int(z) * 2) % 4
+		for k in range(4):
+			var ct: Dictionary = crate_slots[(start_k + k) % 4]
+			var st := to_world(ct["start"].x * mx, ct["start"].y)
+			var tg := to_world(ct["target"].x * mx, ct["target"].y)
+			if _free_spot(st, used_local[z], 150.0) and _free_spot(tg, used_local[z], 130.0):
+				crates.append({"id": crates.size(), "start": st, "target": tg, "purpose": "rainbow", "zone": z})
+				used_local[z].append(st)
+				used_local[z].append(tg)
+				break
+
+	# 每座非最後的島：北邊一支「彩虹拉桿」，拉下後（加上島上其他機關完成）彩虹橋才會出現
+	for z in range(fz):
+		var side := (-1.0 if (template_idx + z) % 2 == 0 else 1.0) * mx
+		for cand in [Vector2(2.4 * side, -5.6), Vector2(-2.4 * side, -5.6), Vector2(3.4 * side, -4.4), Vector2(-3.4 * side, -4.4)]:
+			var lp := to_world(cand.x, cand.y)
+			if _free_spot(lp, used_local[z], 150.0):
+				switches.append({"id": switches.size(), "pos": lp, "purpose": "rainbow", "zone": z, "lever": true})
+				used_local[z].append(lp)
+				break
+
+	# 碎片 3 顆：第一座島（有木箱就藏在木箱底下）、第一座彩虹橋中間、最後一座島的角落
+	var shards: Array[Dictionary] = []
+	var hidden_crate := -1
+	for i in range(crates.size()):
+		if crates[i]["zone"] == 0:
+			hidden_crate = i
+			break
+	if hidden_crate >= 0:
+		shards.append({"id": 0, "zone": 0, "local": crates[hidden_crate]["start"], "under_crate": hidden_crate})
+	else:
+		shards.append({"id": 0, "zone": 0, "local": _pick_spot([Vector2(-4.2, 2.6), Vector2(4.2, 2.6), Vector2(-4.0, -3.0), Vector2(4.0, -3.0)], mx, used_local[0]), "under_crate": -1})
+	shards.append({"id": 1, "zone": -1, "local": Vector2.ZERO, "under_crate": -1, "bridge": 0})
+	shards.append({"id": 2, "zone": fz, "local": _pick_spot([Vector2(-4.0, 3.3), Vector2(4.0, 3.3), Vector2(-4.3, 1.2), Vector2(4.3, 1.2)], -mx, used_local[fz]), "under_crate": -1})
+
+	# 轉成整個世界座標（加上各島的垂直位移）
+	var off := func(z: int) -> Vector2: return Vector2(0.0, zone_offset(z, zones))
+	for c in crates:
+		c["start"] = c["start"] + off.call(c["zone"])
+		c["target"] = c["target"] + off.call(c["zone"])
+	for s in switches:
+		s["pos"] = s["pos"] + off.call(s["zone"])
+		if not s.has("lever"):
+			s["lever"] = false
+	for sp in seq_pads:
+		sp["pos"] = sp["pos"] + off.call(fz)
+	for b in beacons:
+		b["pos"] = b["pos"] + off.call(fz)
+	var zone_centers: Array[Vector2] = []
+	for z in range(zones):
+		zone_centers.append(ISLAND_CENTER + off.call(z))
+	var sky_bridges: Array[Dictionary] = []
+	for z in range(fz):
+		# 從第 z 座島北緣到第 z+1 座島南緣
+		sky_bridges.append({"from": z, "y_bottom": zone_centers[z].y - ISLAND_RY + 30.0, "y_top": zone_centers[z + 1].y + ISLAND_RY - 30.0})
+	for sh in shards:
+		if sh.has("bridge"):
+			var sb: Dictionary = sky_bridges[int(sh["bridge"])]
+			sh["pos"] = Vector2(ISLAND_CENTER.x, (float(sb["y_bottom"]) + float(sb["y_top"])) * 0.5)
+		else:
+			sh["pos"] = Vector2(sh["local"]) + off.call(int(sh["zone"]))
+
 	return {
 		"level_id": level_id,
 		"level_seed": level_seed,
 		"seed_tag": seed_tag(level_seed),
 		"template_idx": template_idx,
 		"mirrored": mirrored,
-		"xinxin_spawn": xinxin_spawn,
-		"xingxing_spawn": xingxing_spawn,
-		"pink_plate_pos": pink_pos,
-		"blue_plate_pos": blue_pos,
+		"zones": zones,
+		"zone_centers": zone_centers,
+		"world_h": world_h(zones),
+		"sky_bridges": sky_bridges,
+		"shards": shards,
+		"xinxin_spawn": xinxin_spawn + off.call(0),
+		"xingxing_spawn": xingxing_spawn + off.call(0),
+		"pink_plate_pos": pink_pos + off.call(fz),
+		"blue_plate_pos": blue_pos + off.call(fz),
 		"bridge_starts_open": bridge_starts_open,
-		"has_gate": bool(mech.get("gate", false)),
+		"has_gate": has_gate,
 		"crates": crates,
 		"switches": switches,
 		"seq_pads": seq_pads,
 		"seq_order": seq_order,
 		"beacons": beacons,
-		"cage_pos": to_world(0.0, -5.2),
-		"bridge_pos": Vector2(720.0, STREAM_Y),
-		"gate_pos": Vector2(720.0, GATE_Y),
+		"cage_pos": to_world(0.0, -5.2) + off.call(fz),
+		"bridge_pos": Vector2(720.0, STREAM_Y) + off.call(0),
+		"gate_pos": Vector2(720.0, GATE_Y) + off.call(fz),
+		"stream_y": STREAM_Y + zone_offset(0, zones),
+		"gate_y": GATE_Y + zone_offset(fz, zones),
 	}
+
+# ===== P22：分區、星星評分輔助 =====
+
+# 第 1～2 章兩座島，第 3～5 章三座島
+static func zone_count(level_id: int) -> int:
+	return 2 if level_id <= 8 else 3
+
+# 第 z 座島的垂直位移（第 0 座在最下面）
+static func zone_offset(z: int, zones: int) -> float:
+	return float(zones - 1 - z) * ZONE_DY
+
+static func world_h(zones: int) -> float:
+	return WORLD_H + float(zones - 1) * ZONE_DY
+
+static func _free_spot(p: Vector2, used: Array, min_d: float) -> bool:
+	for u in used:
+		if p.distance_to(u) < min_d:
+			return false
+	return true
+
+static func _pick_spot(cands: Array, mx: float, used: Array) -> Vector2:
+	for c in cands:
+		var w := to_world(c.x * mx, c.y)
+		if _free_spot(w, used, 150.0):
+			used.append(w)
+			return w
+	var fallback := to_world(cands[0].x * mx, cands[0].y)
+	used.append(fallback)
+	return fallback
+
+# 星星評分：[3 星秒數, 2 星秒數]，超過 2 星秒數仍有 1 星（時間到不會失敗）
+static func star_targets(level_id: int) -> Array[int]:
+	var lvl := get_level(level_id)
+	var t := float(lvl["time_limit"])
+	var zones := zone_count(level_id)
+	var t3 := int(round(t * (0.55 + 0.40 * float(zones - 1)) / 10.0) * 10.0)
+	return [t3, int(round(float(t3) * 1.8 / 10.0) * 10.0)]
+
+static func stars_for(level_id: int, used_sec: int) -> int:
+	var tg := star_targets(level_id)
+	if used_sec <= tg[0]:
+		return 3
+	if used_sec <= tg[1]:
+		return 2
+	return 1
+
+# 動物台詞：開場求救（每關一句）＋過關道謝
+const ANIMAL_PLEAS: Array[String] = [
+	"救救我！我在最上面的島！",
+	"我的蘋果滾不見了，快來！",
+	"木柵把我關住了，幫幫我！",
+	"我飛不出去了，誰來救我？",
+	"橋收起來了，我過不去！",
+	"我的小鴨隊伍走散了！",
+	"水車卡住了，我好害怕！",
+	"彩虹密碼好難，幫幫我！",
+	"我的蜂蜜被鎖起來了！",
+	"烤箱好熱，快放我出去！",
+	"蛋糕轉盤停不下來啦！",
+	"我聞到餅乾香，可是出不去！",
+	"星星燈不亮，我好怕黑！",
+	"帳篷外面好暗喔！",
+	"星橋斷了，誰來陪我？",
+	"糖果銀河好遠喔！",
+	"木棧道斷了，我回不了家！",
+	"浮標密碼我記不起來！",
+	"鏡子歪掉了，燈塔不亮！",
+	"大燈塔一定要點亮！",
+]
+
+static func animal_plea(level_id: int) -> String:
+	return ANIMAL_PLEAS[clampi(level_id - 1, 0, ANIMAL_PLEAS.size() - 1)]
