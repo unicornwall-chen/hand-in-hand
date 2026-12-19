@@ -1,0 +1,42 @@
+name: 自動測試（測試分支）
+on:
+  push:
+    branches: [ci-test, ci-anim]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下載 Godot
+        run: |
+          set -e
+          curl -fsSL --retry 6 --retry-all-errors -o godot.zip "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip"
+          unzip -q godot.zip && mv Godot_v4.3-stable_linux.x86_64 godot
+      - name: 匯入與程式檢查
+        run: |
+          ./godot --headless --path . --import > /dev/null 2>&1 || true
+          ./godot --headless --path . --quit-after 120 > check.log 2>&1 || true
+          grep -E "SCRIPT ERROR|Parse Error|Failed to load script|Invalid (access|call|get|set)" -A3 check.log || echo "沒有程式錯誤"
+      - name: 移動測試
+        run: |
+          timeout 180 ./godot --headless --path . res://tests/test_move.tscn 2>&1 | grep -E "^TEST|SCRIPT ERROR" -A3 || true
+      - name: 20 關完整流程測試
+        run: |
+          timeout 900 ./godot --headless --path . res://tests/test_levels.tscn > levels.log 2>&1 || true
+          grep -E "^LEVELTEST|SCRIPT ERROR|ERROR" -A2 levels.log | head -200
+      - name: 挑戰版測試
+        run: |
+          timeout 900 ./godot --headless --path . res://tests/test_challenge.tscn > challenge.log 2>&1 || true
+          grep -E "^CHTEST|SCRIPT ERROR|ERROR" -A2 challenge.log | head -300
+      - name: 截圖
+        run: |
+          sudo apt-get install -y -qq xvfb > /dev/null
+          mkdir -p shots
+          SHOT_DIR=$PWD/shots timeout 120 xvfb-run -a -s "-screen 0 720x1280x24" ./godot --path . --rendering-driver opengl3 --resolution 720x1280 res://tests/shots_challenge.tscn > shots.log 2>&1 || true
+          grep -E "SHOT|SCRIPT ERROR|ERROR" -A2 shots.log | head -40
+          ls -la shots
+          for f in shots/*.jpg; do echo "SHOTB64 $(basename "$f") $(base64 -w0 "$f")"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: shots/

@@ -26,6 +26,8 @@ func _make_empty_slot(idx: int) -> Dictionary:
 		"best_times": {},
 		"level_shards": {},  # P22：每關找到的星光碎片最高紀錄（0～3）
 		"star_shards": 0,
+		"challenge_best": {},  # 挑戰版：每關最佳秒數（有紀錄＝挑戰版過關）
+		"challenge_shards": {},
 		"updated_at": "",
 	}
 
@@ -57,6 +59,12 @@ func _normalize_slot(raw: Dictionary, idx: int) -> Dictionary:
 	if ls is Dictionary:
 		s.level_shards = ls.duplicate(true)
 	s.star_shards = s.rescued_animals.size()
+	var cb = raw.get("challenge_best", {})
+	if cb is Dictionary:
+		s.challenge_best = cb.duplicate(true)
+	var cs = raw.get("challenge_shards", {})
+	if cs is Dictionary:
+		s.challenge_shards = cs.duplicate(true)
 	s.updated_at = str(raw.get("updated_at", ""))
 	return s
 
@@ -139,6 +147,24 @@ func record_level_clear(level_id: int, time_used_sec: float) -> void:
 	s.updated_at = Time.get_datetime_string_from_system()
 	save_all()
 
+# 挑戰版過關：只記最佳時間與碎片（一般版要先過關才會出現挑戰版）
+func record_challenge_clear(level_id: int, time_used_sec: float, shards: int) -> void:
+	var s := get_current_slot()
+	var key := str(level_id)
+	var used_i := maxi(1, int(round(time_used_sec)))
+	if not s.challenge_best.has(key) or used_i < int(s.challenge_best[key]):
+		s.challenge_best[key] = used_i
+	if int(s.challenge_shards.get(key, 0)) < shards:
+		s.challenge_shards[key] = clampi(shards, 0, 3)
+	s.updated_at = Time.get_datetime_string_from_system()
+	save_all()
+
+func get_challenge_best(level_id: int) -> int:
+	return int(get_current_slot().get("challenge_best", {}).get(str(level_id), -1))
+
+func get_challenge_shards(level_id: int) -> int:
+	return int(get_current_slot().get("challenge_shards", {}).get(str(level_id), 0))
+
 # P22：記錄這一關找到幾顆碎片（只保留最高）
 func record_level_shards(level_id: int, count: int) -> void:
 	var s := get_current_slot()
@@ -198,6 +224,17 @@ func compare_and_merge(local_s: Dictionary, remote_s: Dictionary) -> Dictionary:
 		if int(rls[k]) > int(mls.get(k, 0)):
 			mls[k] = int(rls[k])
 	merged.level_shards = mls
+	for key in ["challenge_best", "challenge_shards"]:
+		var lo: Dictionary = local_s.get(key, {})
+		var ro: Dictionary = remote_s.get(key, {})
+		var mo: Dictionary = lo.duplicate(true)
+		for k in ro.keys():
+			if key == "challenge_best":
+				if not mo.has(k) or int(ro[k]) < int(mo[k]):
+					mo[k] = int(ro[k])
+			elif int(ro[k]) > int(mo.get(k, 0)):
+				mo[k] = int(ro[k])
+		merged[key] = mo
 	merged.updated_at = Time.get_datetime_string_from_system()
 	return merged
 

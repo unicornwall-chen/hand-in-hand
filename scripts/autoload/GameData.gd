@@ -201,9 +201,11 @@ static func to_world(lx: float, lz: float) -> Vector2:
 	return Vector2(720.0 + lx * 74.0, 1410.0 + lz * 66.0)
 
 # 動態多解法生成器：4 套驗證過可解的機關配置模板 × 50% 左右鏡像 ＋ 密碼／踏板順序洗牌
-static func generate_level_layout(level_id: int, level_seed: int) -> Dictionary:
+static func generate_level_layout(level_id: int, level_seed: int, challenge: bool = false) -> Dictionary:
 	var lvl := get_level(level_id)
 	var mech: Dictionary = lvl["mechanics"]
+	var chapter_id: int = int(lvl["chapter"])
+	var feat: Dictionary = challenge_features(level_id) if challenge else {}
 	var rng := RandomNumberGenerator.new()
 	rng.seed = level_seed
 
@@ -275,6 +277,8 @@ static func generate_level_layout(level_id: int, level_seed: int) -> Dictionary:
 
 	# Sequence password pads (deterministic Fisher-Yates shuffle from level_seed)
 	var seq_len: int = int(mech.get("seq_len", 0))
+	if challenge:
+		seq_len = 4
 	var seq_pads: Array[Dictionary] = []
 	var seq_order: Array[int] = []
 	if seq_len > 0:
@@ -312,10 +316,18 @@ static func generate_level_layout(level_id: int, level_seed: int) -> Dictionary:
 			var tmp := seq_order[i]
 			seq_order[i] = seq_order[j]
 			seq_order[j] = tmp
+		# 挑戰版：更長的密碼（5～6 步，同一塊板可以出現兩次，但不會連續兩次）
+		var code_len: int = int(feat.get("code_len", 0))
+		while seq_order.size() < code_len:
+			var nxt := rng.randi_range(0, seq_len - 1)
+			if nxt != seq_order[seq_order.size() - 1]:
+				seq_order.append(nxt)
 
 	# Constellation lamp pillars / Harbor reflector mirrors (beacons)
 	var beacons: Array[Dictionary] = []
 	var num_beacons: int = int(mech.get("beacons", 0))
+	if bool(feat.get("mirrors", false)):
+		num_beacons = 0  # 挑戰版第 5 章：星柱換成燈塔反射鏡
 	var beacon_slots := [
 		Vector2(-1.0, -3.1),
 		Vector2(1.0, -3.1),
@@ -384,7 +396,7 @@ static func generate_level_layout(level_id: int, level_seed: int) -> Dictionary:
 	for c in crates:
 		if c["zone"] == 0:
 			zone0_has_crate = true
-	if level_id >= 2 and not zone0_has_crate:
+	if (level_id >= 2 or challenge) and not zone0_has_crate:
 		crate_zones.append(0)
 	for z in range(1, fz):
 		crate_zones.append(z)
@@ -400,10 +412,68 @@ static func generate_level_layout(level_id: int, level_seed: int) -> Dictionary:
 				used_local[z].append(tg)
 				break
 
+	# ===== 挑戰版機關（單一島座標，最後再加上各島位移）=====
+	var door: Dictionary = {}
+	var logs: Array[Dictionary] = []
+	var hazards: Array[Dictionary] = []
+	var mirrors: Dictionary = {}
+	if challenge:
+		# 重木箱：第一座島的木箱變成要兩人一起推
+		for c in crates:
+			if int(c["zone"]) == 0:
+				c["heavy"] = true
+				break
+		# 壓板門：一人踩住黃色壓板門才開，另一人進去拉門內開關把門固定
+		var dz: int = int(feat.get("door_zone", -1))
+		if dz >= 0 and dz < fz:
+			var side := (1.0 if template_idx % 2 == 0 else -1.0) * mx
+			var ds_pos := to_world(0.0, -5.2)
+			var dp_pos := to_world(2.8 * side, -1.9)
+			switches.append({"id": switches.size(), "pos": ds_pos, "purpose": "door", "zone": dz})
+			used_local[dz].append(ds_pos)
+			used_local[dz].append(dp_pos)
+			door = {"zone": dz, "y": to_world(0.0, -3.0).y, "plate": dp_pos, "switch_id": switches.size() - 1}
+		# 滾木頭：一條橫向的木頭跑道，被撞到會回到這座島的入口
+		var lz_logs: int = int(feat.get("logs_zone", -1))
+		if lz_logs >= 0 and lz_logs < fz:
+			logs.append({"zone": lz_logs, "y": to_world(0.0, -1.6).y, "x0": ISLAND_CENTER.x - 560.0, "x1": ISLAND_CENTER.x + 560.0, "speed": 210.0 * (1.0 if template_idx % 2 == 0 else -1.0), "count": 2, "phase": float(rng.randi_range(0, 400))})
+		# 搗蛋小動物
+		for hz in feat.get("hazards", []):
+			var hzz: int = int(hz["zone"])
+			if hzz < 0:
+				hzz = fz
+			if hz["kind"] == "crab":
+				hazards.append({"kind": "crab", "zone": hzz, "a": to_world(-3.6 * mx, float(hz["lz"])), "b": to_world(3.6 * mx, float(hz["lz"])), "speed": 130.0})
+			else:
+				hazards.append({"kind": "bee", "zone": hzz, "c": to_world(0.0, float(hz["lz"])), "r": 175.0, "speed": 1.25})
+		# 燈塔反射鏡：光源 → 3 面鏡子 → 星柱，每面鏡子要轉到對準下一個
+		if bool(feat.get("mirrors", false)):
+			var pts_m := [to_world(-4.4 * mx, 2.0), to_world(-1.4 * mx, 3.4), to_world(1.6 * mx, 2.2), to_world(0.0, 0.9), to_world(3.2 * mx, 1.0)]
+			var correct: Array = []
+			var start: Array = []
+			for i in range(3):
+				var cr := rng.randi_range(0, 3)
+				correct.append(cr)
+				start.append((cr + rng.randi_range(1, 3)) % 4)
+			mirrors = {"source": pts_m[0], "nodes": [pts_m[1], pts_m[2], pts_m[3]], "target": pts_m[4], "correct": correct, "start": start}
+			for q in pts_m:
+				used_local[fz].append(q)
+	var sync_zone: int = int(feat.get("sync_zone", -1)) if challenge else -1
+
 	# 每座非最後的島：北邊一支「彩虹拉桿」，拉下後（加上島上其他機關完成）彩虹橋才會出現
 	for z in range(fz):
+		if z == sync_zone:
+			# 挑戰版：同步拉桿（兩支離很遠，要差不多同時拉）
+			for sx in [-3.2, 3.2]:
+				var sp_pos := to_world(sx, -5.0)
+				switches.append({"id": switches.size(), "pos": sp_pos, "purpose": "rainbow", "zone": z, "lever": true, "sync": 1})
+				used_local[z].append(sp_pos)
+			continue
 		var side := (-1.0 if (template_idx + z) % 2 == 0 else 1.0) * mx
 		for cand in [Vector2(2.4 * side, -5.6), Vector2(-2.4 * side, -5.6), Vector2(3.4 * side, -4.4), Vector2(-3.4 * side, -4.4)]:
+			# 有壓板門的島：拉桿要離門夠遠，不能隔著門拉
+			if not door.is_empty() and int(door["zone"]) == z and cand.y > -5.0:
+				continue
 			var lp := to_world(cand.x, cand.y)
 			if _free_spot(lp, used_local[z], 150.0):
 				switches.append({"id": switches.size(), "pos": lp, "purpose": "rainbow", "zone": z, "lever": true})
@@ -451,10 +521,38 @@ static func generate_level_layout(level_id: int, level_seed: int) -> Dictionary:
 		else:
 			sh["pos"] = Vector2(sh["local"]) + off.call(int(sh["zone"]))
 
+	if not door.is_empty():
+		door["y"] = float(door["y"]) + zone_offset(int(door["zone"]), zones)
+		door["plate"] = Vector2(door["plate"]) + off.call(int(door["zone"]))
+	for lg in logs:
+		lg["y"] = float(lg["y"]) + zone_offset(int(lg["zone"]), zones)
+	for hz in hazards:
+		for key in ["a", "b", "c"]:
+			if hz.has(key):
+				hz[key] = Vector2(hz[key]) + off.call(int(hz["zone"]))
+	if not mirrors.is_empty():
+		mirrors["source"] = Vector2(mirrors["source"]) + off.call(fz)
+		mirrors["target"] = Vector2(mirrors["target"]) + off.call(fz)
+		var nn: Array = []
+		for q in mirrors["nodes"]:
+			nn.append(Vector2(q) + off.call(fz))
+		mirrors["nodes"] = nn
+	for c in crates:
+		if not c.has("heavy"):
+			c["heavy"] = false
+	for s in switches:
+		if not s.has("sync"):
+			s["sync"] = 0
+
 	return {
+		"challenge": challenge,
+		"door": door,
+		"logs": logs,
+		"hazards": hazards,
+		"mirrors": mirrors,
 		"level_id": level_id,
 		"level_seed": level_seed,
-		"seed_tag": seed_tag(level_seed),
+		"seed_tag": seed_tag(level_seed) + ("挑戰" if challenge else ""),
 		"template_idx": template_idx,
 		"mirrored": mirrored,
 		"zones": zones,
@@ -509,16 +607,59 @@ static func _pick_spot(cands: Array, mx: float, used: Array) -> Vector2:
 	used.append(fallback)
 	return fallback
 
+# 挑戰版：每章加哪些機關（每關都有重木箱、更長且分開看的密碼）
+static func challenge_features(level_id: int) -> Dictionary:
+	var ch: int = int(get_level(level_id)["chapter"])
+	var f := {"code_len": 5 if ch <= 2 else 6, "door_zone": -1, "sync_zone": -1, "logs_zone": -1, "hazards": [], "mirrors": false}
+	match ch:
+		1:
+			f["door_zone"] = 0
+		2:
+			f["sync_zone"] = 0
+			f["logs_zone"] = 0
+		3:
+			f["door_zone"] = 0
+			f["sync_zone"] = 1
+			f["hazards"] = [{"kind": "bee", "zone": 1, "lz": -1.2}]
+		4:
+			f["logs_zone"] = 0
+			f["door_zone"] = 1
+			f["sync_zone"] = 1
+			f["hazards"] = [{"kind": "bee", "zone": -1, "lz": 2.6}]
+		5:
+			f["sync_zone"] = 1
+			f["logs_zone"] = 1
+			f["mirrors"] = true
+			f["hazards"] = [{"kind": "crab", "zone": 0, "lz": -1.6}, {"kind": "crab", "zone": -1, "lz": 4.6}]
+	return f
+
+# 挑戰版說明（選關畫面用）
+static func challenge_desc(level_id: int) -> String:
+	var f := challenge_features(level_id)
+	var parts: Array[String] = ["重木箱", "%d 步密碼" % int(f["code_len"])]
+	if int(f["door_zone"]) >= 0: parts.append("壓板門")
+	if int(f["sync_zone"]) >= 0: parts.append("同步拉桿")
+	if int(f["logs_zone"]) >= 0: parts.append("滾木頭")
+	for hz in f["hazards"]:
+		var nm := "搗蛋螃蟹" if hz["kind"] == "crab" else "搗蛋蜜蜂"
+		if not parts.has(nm): parts.append(nm)
+	if bool(f["mirrors"]): parts.append("燈塔反射鏡")
+	return "、".join(parts)
+
 # 星星評分：[3 星秒數, 2 星秒數]，超過 2 星秒數仍有 1 星（時間到不會失敗）
-static func star_targets(level_id: int) -> Array[int]:
+static func star_targets(level_id: int, challenge: bool = false) -> Array[int]:
 	var lvl := get_level(level_id)
 	var t := float(lvl["time_limit"])
 	var zones := zone_count(level_id)
 	var t3 := int(round(t * (0.55 + 0.40 * float(zones - 1)) / 10.0) * 10.0)
+	if challenge:
+		# 挑戰版機關比較多，但 2 星門檻收緊（1.5 倍而不是 1.8 倍）
+		t3 = int(round(float(t3) * 1.3 / 10.0) * 10.0)
+		return [t3, int(round(float(t3) * 1.5 / 10.0) * 10.0)]
 	return [t3, int(round(float(t3) * 1.8 / 10.0) * 10.0)]
 
-static func stars_for(level_id: int, used_sec: int) -> int:
-	var tg := star_targets(level_id)
+static func stars_for(level_id: int, used_sec: int, challenge: bool = false) -> int:
+	var tg := star_targets(level_id, challenge)
 	if used_sec <= tg[0]:
 		return 3
 	if used_sec <= tg[1]:
