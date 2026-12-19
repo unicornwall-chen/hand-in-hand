@@ -309,6 +309,17 @@ func _build_world() -> void:
 		add_child(bgs)
 		if z == 0:
 			bg_sprite = bgs
+		# 彩虹橋從島的後面出去：把島後方的房子／樹／燈塔剪下來蓋在橋上面（角色還是畫在最上面）
+		if z < zones - 1:
+			var occ_tex: Texture2D = load("res://assets/props/occl_ch%d.png" % int(chapter_info["id"]))
+			if occ_tex:
+				var occ := Sprite2D.new()
+				occ.texture = occ_tex
+				occ.centered = true
+				occ.flip_h = bgs.flip_h
+				occ.position = Vector2(GameData.WORLD_W * 0.5, 960.0 - float(occ_tex.get_height()) * 0.5 + GameData.zone_offset(z, zones))
+				occ.z_index = 15
+				add_child(occ)
 
 	# 3. Ground interactive layer (plates, bridge, gate, crate targets, seq pads, ripples, shadows)
 	ground_fx_layer = Node2D.new()
@@ -1832,6 +1843,16 @@ func _draw_beams_and_fx() -> void:
 
 	# 挑戰版：燈塔反射鏡的光線
 	_draw_mirror_beams(c)
+
+	# 彩虹橋入口：橋出現後，在橋頭畫一圈彩色光環（橋頭被島後方的房子擋住，小孩才找得到）
+	for sb in sky_bridges:
+		if float(sb["anim"]) > 0.5:
+			var ep := Vector2(GameData.ISLAND_CENTER.x, float(sb["y_bottom"]) + 30.0)
+			var pl := 0.5 + 0.5 * sin(elapsed * 4.0)
+			for k in range(3):
+				var col := Color.from_hsv(fmod(elapsed * 0.2 + float(k) * 0.33, 1.0), 0.55, 1.0, (0.55 - float(k) * 0.15) * float(sb["anim"]))
+				c.draw_arc(ep + Vector2(0, 10), 70.0 + float(k) * 14.0 + pl * 8.0, PI, TAU, 28, col, 6.0)
+			_draw_star(c, ep + Vector2(0, -60.0 - pl * 12.0), 16.0, 7.0, Color(1.0, 0.92, 0.36, float(sb["anim"])))
 
 	# Lit beacon constellation links
 	var lit_pts: Array[Vector2] = []
