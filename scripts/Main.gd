@@ -688,8 +688,23 @@ func show_encyclopedia() -> void:
 		var card := PanelContainer.new()
 		card.add_theme_stylebox_override("panel", UiTheme.box(Color(0.95, 0.99, 0.92) if unlocked else Color(0.95, 0.93, 0.88), Color(0.82, 0.74, 0.58), 20, 16, 12, 2))
 		lvb.add_child(card)
+		var chb := HBoxContainer.new()
+		chb.add_theme_constant_override("separation", 14)
+		card.add_child(chb)
+		var pic := TextureRect.new()
+		var pic_path := str(lvl.get("animal_sprite", GameData.get_chapter(int(lvl["chapter"])).get("animal_sprite", "")))
+		if ResourceLoader.exists(pic_path):
+			pic.texture = load(pic_path)
+		pic.custom_minimum_size = Vector2(88, 88)
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		if not unlocked:
+			pic.modulate = Color(0.25, 0.22, 0.20, 0.55)
+		chb.add_child(pic)
 		var cvb := VBoxContainer.new()
-		card.add_child(cvb)
+		cvb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		chb.add_child(cvb)
 		var title_s := "%s  %s" % [lvl["code"], lvl["animal"]] if unlocked else "%s  ？？？ （尚未救出）" % lvl["code"]
 		cvb.add_child(UiTheme.make_label(title_s, 21, true))
 		cvb.add_child(UiTheme.make_label(str(lvl["animal_bio"]) if unlocked else "通過本關卡即可解鎖小動物介紹與星燈碎片！", 16, false, Color(0.50, 0.36, 0.24)))

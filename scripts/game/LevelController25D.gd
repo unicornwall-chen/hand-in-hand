@@ -286,7 +286,7 @@ func _build_world() -> void:
 	cage_node.position = layout["cage_pos"]
 	entities_layer.add_child(cage_node)
 
-	animal_sprite = _make_foot_sprite(str(chapter_info["animal_sprite"]), 0.56)
+	animal_sprite = _make_foot_sprite(str(level_info.get("animal_sprite", chapter_info["animal_sprite"])), ANIMAL_SCALE)
 	animal_sprite.modulate = level_info.get("animal_tint", Color.WHITE)
 	cage_node.add_child(animal_sprite)
 
@@ -1416,7 +1416,7 @@ func _draw_ground_fx() -> void:
 	# 8. Soft contact shadows under characters & cage
 	_draw_ellipse(c, char_pos[0] + Vector2(0, 6), 54, 20, Color(0.08, 0.14, 0.06, 0.34))
 	_draw_ellipse(c, char_pos[1] + Vector2(0, 6), 50, 19, Color(0.08, 0.14, 0.06, 0.34))
-	_draw_ellipse(c, layout["cage_pos"] + Vector2(0, 10), 68, 26, Color(0.08, 0.14, 0.06, 0.36))
+	_draw_ellipse(c, layout["cage_pos"] + Vector2(0, 10), 92, 34, Color(0.08, 0.14, 0.06, 0.36))
 
 	# 9. Footstep dust puffs
 	for d in dust_particles:
@@ -1426,6 +1426,7 @@ func _draw_ground_fx() -> void:
 
 # ===== P23：立體黏土風道具圖（assets/props，由 SDF 渲染產生）=====
 # 每張圖：[地面中心 x, 地面中心 y, 每單位像素]；PROP_SIZE：遊戲裡每單位要幾像素
+const ANIMAL_SCALE := 0.42  # 動物要整隻在籠子木條後面看得到
 const PROP_META := {
 	"beacon_off": [70.0, 210.2, 127.27],
 	"beacon_on": [70.0, 210.2, 127.27],
@@ -1447,7 +1448,7 @@ const PROP_META := {
 	"switch_off": [90.0, 155.9, 105.88],
 	"switch_on": [90.0, 155.9, 105.88],
 }
-const PROP_SIZE := {"crate": 102.0, "switch": 94.0, "lever": 94.0, "plate": 100.0, "seq": 92.0, "beacon": 86.0, "shard": 56.0, "fence": 90.0, "lock": 120.0, "cage": 124.0}
+const PROP_SIZE := {"crate": 102.0, "switch": 94.0, "lever": 94.0, "plate": 100.0, "seq": 92.0, "beacon": 86.0, "shard": 56.0, "fence": 90.0, "lock": 120.0, "cage": 168.0}
 var _prop_tex: Dictionary = {}
 
 func _prop(name: String) -> Texture2D:
@@ -1508,7 +1509,7 @@ func _draw_beacon(c: Node2D, idx: int) -> void:
 func _draw_cage_and_accessory(c: Node2D) -> void:
 	# Cute per-stage animal accessory above animal head
 	var acc := str(level_info.get("accessory", "none"))
-	var head_y := -128.0 - (absf(sin(elapsed * (6.5 if state == "cleared" else 2.6))) * (28.0 if state == "cleared" else 6.0))
+	var head_y := -128.0 * ANIMAL_SCALE / 0.56 - (absf(sin(elapsed * (6.5 if state == "cleared" else 2.6))) * (28.0 if state == "cleared" else 6.0))
 	if acc == "halo":
 		c.draw_arc(Vector2(0, head_y - 14), 24.0, 0, TAU, 24, Color(1.0, 0.92, 0.42, 0.92), 4.0)
 	elif acc == "crown":
@@ -1528,10 +1529,21 @@ func _draw_cage_and_accessory(c: Node2D) -> void:
 		# P23：立體木籠（打開時往上飄走淡出）
 		_draw_prop(c, "cage", Vector2(0, 6 + lift), Color(1, 1, 1, alpha))
 
-	# Floating golden star above cage
-	var star_y := -224.0 + sin(elapsed * 3.4) * 8.0
-	c.draw_circle(Vector2(0, star_y), 26.0, Color(1.0, 0.92, 0.46, 0.30))
-	_draw_star(c, Vector2(0, star_y), 18.0, 8.0, Color(1.0, 0.90, 0.28))
+	# 籠子上方的動物頭像泡泡（小孩一眼就認得要救誰）；救出後換成金色星星
+	var star_y := -292.0 + sin(elapsed * 3.4) * 8.0
+	var tex: Texture2D = animal_sprite.texture if animal_sprite else null
+	if alpha > 0.02 and tex:
+		var bc := Vector2(0, star_y - 8)
+		c.draw_circle(bc + Vector2(0, 5), 50.0, Color(0.30, 0.18, 0.08, 0.25 * alpha))
+		c.draw_circle(bc, 50.0, Color(1.0, 0.86, 0.36, alpha))
+		c.draw_circle(bc, 45.0, Color(1.0, 0.99, 0.95, alpha))
+		var ts := tex.get_size()
+		var fit := 76.0 / maxf(ts.x, ts.y)
+		c.draw_texture_rect(tex, Rect2(bc - ts * fit * 0.5 + Vector2(0, 2), ts * fit), false, Color(1, 1, 1, alpha))
+		c.draw_colored_polygon(PackedVector2Array([bc + Vector2(-10, 44), bc + Vector2(10, 44), bc + Vector2(0, 60)]), Color(1.0, 0.86, 0.36, alpha))
+	else:
+		c.draw_circle(Vector2(0, star_y), 26.0, Color(1.0, 0.92, 0.46, 0.30))
+		_draw_star(c, Vector2(0, star_y), 18.0, 8.0, Color(1.0, 0.90, 0.28))
 
 func _draw_star(c: Node2D, center: Vector2, r_out: float, r_in: float, col: Color) -> void:
 	var pts := PackedVector2Array()
@@ -1543,7 +1555,7 @@ func _draw_star(c: Node2D, center: Vector2, r_out: float, r_in: float, col: Colo
 
 func _draw_beams_and_fx() -> void:
 	var c := beam_overlay_layer
-	var cage_top: Vector2 = layout["cage_pos"] + Vector2(0, -175)
+	var cage_top: Vector2 = layout["cage_pos"] + Vector2(0, -230)
 
 	# Golden curved energy beams from pressure plates to cage
 	if beam_power > 0.02:
