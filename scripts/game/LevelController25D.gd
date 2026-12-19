@@ -875,8 +875,16 @@ func _on_interact() -> void:
 			if NetworkManager.is_connected_peer:
 				NetworkManager.send_msg("beacon", {"id": i})
 	if not mirror.is_empty() and not mirror_done:
+		# 一次只轉最近的那面鏡子
+		var best := -1
+		var best_d := INTERACT_DIST
 		for i in range(3):
-			if p.distance_to(_mirror_point(i + 1)) <= INTERACT_DIST:
+			var md := p.distance_to(_mirror_point(i + 1))
+			if md <= best_d:
+				best_d = md
+				best = i
+		for i in [best]:
+			if i >= 0:
 				mirror["rot"][i] = (int(mirror["rot"][i]) + 1) % 4
 				did_any = true
 				AudioManager.play_sfx("interact")

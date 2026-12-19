@@ -406,7 +406,14 @@ static func generate_level_layout(level_id: int, level_seed: int, challenge: boo
 			var ct: Dictionary = crate_slots[(start_k + k) % 4]
 			var st := to_world(ct["start"].x * mx, ct["start"].y)
 			var tg := to_world(ct["target"].x * mx, ct["target"].y)
-			if _free_spot(st, used_local[z], 150.0) and _free_spot(tg, used_local[z], 130.0):
+			# 第一座島：出生點只是站的地方，木箱不用避開
+			var used_chk: Array = used_local[z]
+			if int(z) == 0:
+				used_chk = []
+				for u in used_local[0]:
+					if u != xinxin_spawn and u != xingxing_spawn:
+						used_chk.append(u)
+			if _free_spot(st, used_chk, 150.0) and _free_spot(tg, used_chk, 130.0):
 				crates.append({"id": crates.size(), "start": st, "target": tg, "purpose": "rainbow", "zone": z})
 				used_local[z].append(st)
 				used_local[z].append(tg)
