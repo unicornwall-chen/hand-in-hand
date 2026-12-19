@@ -1559,7 +1559,6 @@ func _draw_ground_fx() -> void:
 	var c := ground_fx_layer
 
 	# P22：島與島之間的彩虹橋（從下往上長出來）；還沒出現時只有閃閃的虛線
-	var rainbow := [Color(0.98, 0.42, 0.42), Color(0.99, 0.66, 0.32), Color(0.99, 0.88, 0.36), Color(0.52, 0.86, 0.46), Color(0.40, 0.72, 0.98), Color(0.60, 0.50, 0.94)]
 	var cx := GameData.ISLAND_CENTER.x
 	var hw := GameData.SKY_BRIDGE_HALF_W
 	for sb in sky_bridges:
@@ -1567,44 +1566,29 @@ func _draw_ground_fx() -> void:
 		var yt := float(sb["y_top"]) - 30.0
 		var an := float(sb["anim"])
 		if an < 0.99:
+			# 還沒出現：淡淡的橋影＋閃閃的虛線（告訴小孩這裡會有橋）
 			var dash_a := 0.35 + 0.25 * sin(elapsed * 3.0)
+			_draw_rainbow_bridge(c, cx, yb, yt, 0.10 + 0.06 * sin(elapsed * 3.0), false)
 			var yy := yb
 			while yy > yt:
-				c.draw_line(Vector2(cx - hw, yy), Vector2(cx - hw, yy - 26.0), Color(1, 1, 1, dash_a), 4.0)
-				c.draw_line(Vector2(cx + hw, yy), Vector2(cx + hw, yy - 26.0), Color(1, 1, 1, dash_a), 4.0)
+				c.draw_line(Vector2(cx - hw - 22.0, yy), Vector2(cx - hw - 22.0, yy - 26.0), Color(1, 1, 1, dash_a), 4.0)
+				c.draw_line(Vector2(cx + hw + 22.0, yy), Vector2(cx + hw + 22.0, yy - 26.0), Color(1, 1, 1, dash_a), 4.0)
 				yy -= 52.0
 		if an > 0.01:
-			var top := yb - (yb - yt) * an
-			c.draw_rect(Rect2(cx - hw - 8.0, top, hw * 2.0 + 16.0, yb - top), Color(1.0, 1.0, 1.0, 0.55))
-			var stripe_w := hw * 2.0 / float(rainbow.size())
-			for i in range(rainbow.size()):
-				c.draw_rect(Rect2(cx - hw + stripe_w * i, top, stripe_w + 0.5, yb - top), rainbow[i])
-			# 欄杆與雲朵
-			c.draw_line(Vector2(cx - hw - 6.0, top), Vector2(cx - hw - 6.0, yb), Color(1, 1, 1, 0.95), 6.0)
-			c.draw_line(Vector2(cx + hw + 6.0, top), Vector2(cx + hw + 6.0, yb), Color(1, 1, 1, 0.95), 6.0)
-			for k in range(3):
-				var ky := yb - 30.0 - (yb - top) * (float(k) + 0.5) / 3.0
-				c.draw_circle(Vector2(cx - hw - 26.0, ky), 22.0, Color(1, 1, 1, 0.85))
-				c.draw_circle(Vector2(cx + hw + 26.0, ky + 40.0), 20.0, Color(1, 1, 1, 0.85))
+			# 跟背景圖一樣的黏土彩虹木橋（從下面往上長出來）
+			_draw_rainbow_bridge(c, cx, yb, yb - (yb - yt) * an, 1.0, an > 0.98)
 
 	# 1. Central retractable bridge overlay (if level has retractable bridge)
 	if not bool(layout.get("bridge_starts_open", true)):
 		var bp: Vector2 = layout["bridge_pos"]
+		var cb_h := 150.0
+		var cb_y := bp.y + cb_h * 0.5
 		if bridge_anim < 0.99:
 			# Barrier posts & caution rope when retracted
 			c.draw_line(bp + Vector2(-460, 0), bp + Vector2(460, 0), Color(0.98, 0.55, 0.30, 0.45 * (1.0 - bridge_anim)), 8.0)
+			_draw_rainbow_bridge(c, bp.x, cb_y, cb_y - cb_h, 0.12 + 0.06 * sin(elapsed * 3.0), false)
 		if bridge_anim > 0.02:
-			var bw := 210.0 * bridge_anim
-			var bh := 120.0
-			var rect := Rect2(bp - Vector2(bw * 0.5, bh * 0.5), Vector2(bw, bh))
-			c.draw_rect(rect.grow(6), Color(0.42, 0.24, 0.12, 0.85))
-			# Colorful wooden planks
-			var plank_cols := [Color(0.98, 0.56, 0.56), Color(0.99, 0.80, 0.42), Color(0.62, 0.88, 0.56), Color(0.52, 0.82, 0.98)]
-			var n_planks := 6
-			var ph := bh / float(n_planks)
-			for i in range(n_planks):
-				var pr := Rect2(rect.position.x + 6, rect.position.y + i * ph + 3, maxf(2.0, bw - 12), ph - 6)
-				c.draw_rect(pr, plank_cols[i % plank_cols.size()])
+			_draw_rainbow_bridge(c, bp.x, cb_y, cb_y - cb_h * bridge_anim, 1.0, bridge_anim > 0.98)
 
 	# 2. North wooden gate barrier (if level has gate)
 	if bool(layout.get("has_gate", false)) and gate_anim < 0.98:
@@ -2872,3 +2856,36 @@ func _update_grabs(_delta: float) -> void:
 				btn_interact.text = "互動機關"
 			continue
 		_crate_moved(i)
+
+# 統一的彩虹木橋（黏土風，跟背景圖裡的彩虹橋同一個樣子）：從 y_bottom 往上畫到 y_top
+const BRIDGE_TILE_W: float = 172.0
+const BRIDGE_TILE_H: float = 96.0
+
+func _draw_rainbow_bridge(c: CanvasItem, cx: float, y_bottom: float, y_top: float, alpha: float, posts: bool) -> void:
+	if y_bottom - y_top < 1.0:
+		return
+	var tex := _prop("bridge_tile")
+	if tex == null:
+		return
+	var ts := tex.get_size()
+	var x := cx - BRIDGE_TILE_W * 0.5
+	if alpha > 0.5:
+		c.draw_rect(Rect2(x + 12.0, y_top + 18.0, BRIDGE_TILE_W, y_bottom - y_top), Color(0.10, 0.16, 0.28, 0.16 * alpha))
+	var y := y_bottom
+	while y > y_top + 0.5:
+		var h := minf(BRIDGE_TILE_H, y - y_top)
+		var src := Rect2(0.0, (BRIDGE_TILE_H - h) / BRIDGE_TILE_H * ts.y, ts.x, h / BRIDGE_TILE_H * ts.y)
+		c.draw_texture_rect_region(tex, Rect2(x, y - h, BRIDGE_TILE_W, h), src, Color(1, 1, 1, alpha))
+		y -= h
+	if posts:
+		var post := _prop("bridge_post")
+		if post == null:
+			return
+		var ys: Array[float] = [y_bottom]
+		var n := int((y_bottom - y_top) / 380.0)
+		for k in range(1, n):
+			ys.append(y_bottom - (y_bottom - y_top) * float(k) / float(n))
+		ys.append(y_top + 30.0)
+		for py in ys:
+			for px in [x + 6.0, x + BRIDGE_TILE_W - 6.0]:
+				c.draw_texture_rect(post, Rect2(px - 17.0, py - 42.0, 34.0, 50.0), false, Color(1, 1, 1, alpha))
