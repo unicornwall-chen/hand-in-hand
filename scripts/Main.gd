@@ -109,15 +109,15 @@ func _show_toast(text: String, seconds: float = 3.0) -> void:
 	_toast_tween.tween_callback(func(): panel.visible = false)
 
 # P6／P7：連線時一律由房主決定題目，加入方只送請求，避免雙方題目不同
-func _request_start(level_id: int, level_seed: int) -> void:
+func _request_start(level_id: int, level_seed: int, challenge: bool = false) -> void:
 	current_chapter_tab = int(GameData.get_level(level_id)["chapter"])
 	if NetworkManager.is_connected_peer and not NetworkManager.is_host:
-		NetworkManager.send_msg("request_start", {"level_id": level_id, "seed": level_seed })
+		NetworkManager.send_msg("request_start", {"level_id": level_id, "seed": level_seed, "ch": challenge })
 		_show_toast("已通知房主，即將一起出發…", 2.0)
 		return
 	if NetworkManager.is_connected_peer:
-		NetworkManager.send_msg("start_level", {"level_id": level_id, "seed": level_seed })
-	start_level(level_id, level_seed)
+		NetworkManager.send_msg("start_level", {"level_id": level_id, "seed": level_seed, "ch": challenge })
+	start_level(level_id, level_seed, challenge)
 
 # ==============================================================================
 # 1. Title Screen (with live 3D rotating miniature floating island!)
@@ -316,18 +316,42 @@ func show_level_select() -> void:
 		lvb.add_child(UiTheme.make_label("救援：%s  ｜  碎片 %d/3  ｜  三星 %02d:%02d 內%s" % [lvl["animal"], SaveManager.get_level_shards(lid), tg[0] / 60, tg[0] % 60, bt_str], 17, false, Color(0.48, 0.34, 0.22)))
 		lvb.add_child(UiTheme.make_label(str(lvl["hint"]), 16, false, Color(0.54, 0.40, 0.28)))
 
+		# 挑戰版：一般版過關後才出現
+		if is_cleared:
+			var cb := SaveManager.get_challenge_best(lid)
+			var ctg := GameData.star_targets(lid, true)
+			var cbadge := "未挑戰"
+			if cb > 0:
+				var cst := GameData.stars_for(lid, cb, true)
+				cbadge = "★".repeat(cst) + "☆".repeat(3 - cst) + "  最佳 %02d:%02d" % [cb / 60, cb % 60]
+			lvb.add_child(UiTheme.make_label("⚡挑戰版：%s  ｜  %s  ｜  三星 %02d:%02d 內" % [GameData.challenge_desc(lid), cbadge, ctg[0] / 60, ctg[0] % 60], 16, true, Color(0.50, 0.22, 0.62)))
+		else:
+			lvb.add_child(UiTheme.make_label("⚡過關後解鎖挑戰版", 16, true, Color(0.62, 0.52, 0.66)))
+
+		var btn_col := VBoxContainer.new()
+		btn_col.add_theme_constant_override("separation", 8)
+		btn_col.alignment = BoxContainer.ALIGNMENT_CENTER
+		row.add_child(btn_col)
 		var btn_go := UiTheme.make_button("出發！", Color(0.98, 0.80, 0.38), Color(0.30, 0.18, 0.08), 22, 64)
 		btn_go.custom_minimum_size.x = 128
 		btn_go.pressed.connect(func():
 			AudioManager.play_sfx("btn")
 			_request_start(lid, GameData.new_level_seed())
 		)
-		row.add_child(btn_go)
+		btn_col.add_child(btn_go)
+		if is_cleared:
+			var btn_ch := UiTheme.make_button("⚡挑戰", Color(0.78, 0.62, 0.96), Color(0.26, 0.10, 0.40), 20, 56)
+			btn_ch.custom_minimum_size.x = 128
+			btn_ch.pressed.connect(func():
+				AudioManager.play_sfx("btn")
+				_request_start(lid, GameData.new_level_seed(), true)
+			)
+			btn_col.add_child(btn_ch)
 
 # ==============================================================================
 # 3. Start Level (fresh seed from select, OR exact same seed on Retry!)
 # ==============================================================================
-func start_level(level_id: int, level_seed: int) -> void:
+func start_level(level_id: int, level_seed: int, challenge: bool = false) -> void:
 	_last_start_level = level_id
 	_last_start_ms = Time.get_ticks_msec()
 	_clear_world()
@@ -335,7 +359,7 @@ func start_level(level_id: int, level_seed: int) -> void:
 	NetworkManager.in_game_session = NetworkManager.is_connected_peer
 
 	var ctrl: Node2D = LevelControllerScript.new()
-	ctrl.setup(level_id, level_seed)
+	ctrl.setup(level_id, level_seed, challenge)
 	ctrl.back_to_select_requested.connect(func():
 		# P6：連線時通知夥伴一起回選關
 		if NetworkManager.is_connected_peer:
@@ -345,10 +369,12 @@ func start_level(level_id: int, level_seed: int) -> void:
 	)
 	ctrl.retry_same_seed_requested.connect(func(lid: int, same_seed: int):
 		# Strict v2 rule: Retry keeps the EXACT SAME level_seed!（P6：連線時由房主統一開始）
-		_request_start(lid, same_seed)
+		_request_start(lid, same_seed, challenge)
 	)
 	ctrl.next_level_requested.connect(func(next_id: int):
-		_request_start(next_id, GameData.new_level_seed())
+		# 挑戰版的下一關：那一關一般版過關過才繼續玩挑戰版
+		var next_ch: bool = challenge and SaveManager.get_current_slot()["cleared_levels"].has(next_id)
+		_request_start(next_id, GameData.new_level_seed(), next_ch)
 	)
 	ctrl.open_settings_requested.connect(open_settings)
 	world_container.add_child(ctrl)
@@ -626,14 +652,14 @@ func _on_global_net_msg(msg: Dictionary) -> void:
 	elif t == "start_level":
 		var lid := int(d.get("level_id", 1))
 		current_chapter_tab = int(GameData.get_level(lid)["chapter"])
-		start_level(lid, int(d.get("seed", 100001)))
+		start_level(lid, int(d.get("seed", 100001)), bool(d.get("ch", false)))
 	elif t == "request_start":
 		var req_lid := int(d.get("level_id", 1))
 		# 雙方同時按下一關／重玩時，3 秒內的重複請求忽略
 		if req_lid == _last_start_level and Time.get_ticks_msec() - _last_start_ms < 3000:
 			return
 		if NetworkManager.is_host:
-			_request_start(int(d.get("level_id", 1)), int(d.get("seed", GameData.new_level_seed())))
+			_request_start(int(d.get("level_id", 1)), int(d.get("seed", GameData.new_level_seed())), bool(d.get("ch", false)))
 	elif t == "back_to_select":
 		if active_level != null:
 			NetworkManager.in_game_session = false

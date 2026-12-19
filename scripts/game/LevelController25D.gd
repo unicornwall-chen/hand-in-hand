@@ -121,12 +121,36 @@ var banner_t: float = 0.0
 var block_msg_t: float = 0.0
 var star_lbl: Label = null
 
-func setup(p_level_id: int, p_seed: int) -> void:
+# ===== 挑戰版 =====
+var challenge: bool = false
+var door: Dictionary = {}          # {zone, y, plate, switch_id}
+var door_pressed: bool = false
+var door_anim: float = 0.0
+var logs: Array[Dictionary] = []
+var log_nodes: Array[Node2D] = []
+var hazards: Array[Dictionary] = []
+var hazard_nodes: Array[Node2D] = []
+var mirror: Dictionary = {}        # {source, nodes, target, correct, rot}
+var mirror_nodes: Array[Node2D] = []
+var mirror_done: bool = false
+var char_stun: Array[float] = [0.0, 0.0]
+var char_knock: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]
+var remote_intent: Vector2 = Vector2.ZERO  # 夥伴手機上「想走的方向」（推重木箱用）
+var char_on_pad: Array[int] = [-1, -1]
+var code_show_t: float = 0.0
+var code_seen_final: bool = false
+var heavy_msg_t: float = 0.0
+const SYNC_WINDOW_NET: float = 2.5
+const SYNC_WINDOW_SOLO: float = 4.0
+const DOOR_GAP: float = 120.0
+
+func setup(p_level_id: int, p_seed: int, p_challenge: bool = false) -> void:
 	level_id = p_level_id
 	level_seed = p_seed
+	challenge = p_challenge
 	level_info = GameData.get_level(level_id)
 	chapter_info = GameData.get_chapter(int(level_info["chapter"]))
-	layout = GameData.generate_level_layout(level_id, level_seed)
+	layout = GameData.generate_level_layout(level_id, level_seed, challenge)
 
 func _ready() -> void:
 	play_time = 0.0
@@ -158,6 +182,7 @@ func _ready() -> void:
 			"target": Vector2(c["target"]),
 			"purpose": str(c["purpose"]),
 			"zone": int(c.get("zone", 0)),
+			"heavy": bool(c.get("heavy", false)),
 			"locked": false,
 		})
 
@@ -169,6 +194,8 @@ func _ready() -> void:
 			"purpose": str(s["purpose"]),
 			"zone": int(s.get("zone", 0)),
 			"lever": bool(s.get("lever", false)),
+			"sync": int(s.get("sync", 0)),
+			"pulled_at": -99.0,
 			"active": false,
 		})
 
@@ -192,6 +219,21 @@ func _ready() -> void:
 			"pos": Vector2(b["pos"]),
 			"lit": false,
 		})
+
+	# 挑戰版機關
+	door = layout.get("door", {})
+	logs.clear()
+	for lg in layout.get("logs", []):
+		logs.append(lg)
+	hazards.clear()
+	for hz in layout.get("hazards", []):
+		var h: Dictionary = hz.duplicate()
+		h["pos"] = Vector2(h.get("a", h.get("c", Vector2.ZERO)))
+		hazards.append(h)
+	mirror = {}
+	var lm: Dictionary = layout.get("mirrors", {})
+	if not lm.is_empty():
+		mirror = {"source": Vector2(lm["source"]), "nodes": lm["nodes"], "target": Vector2(lm["target"]), "correct": lm["correct"], "rot": (lm["start"] as Array).duplicate()}
 
 	# Play chapter BGM
 	AudioManager.play_bgm(str(chapter_info.get("bgm", "ch1")))
@@ -321,6 +363,30 @@ func _build_world() -> void:
 		bn.draw.connect(_draw_beacon.bind(bn, i))
 		entities_layer.add_child(bn)
 		beacon_nodes.append(bn)
+
+	# 挑戰版：滾木頭、搗蛋小動物、反射鏡（跟角色一起依 y 排前後）
+	log_nodes.clear()
+	for i in range(logs.size()):
+		for k in range(int(logs[i]["count"])):
+			var ln := Node2D.new()
+			ln.draw.connect(_draw_log.bind(ln, i, k))
+			entities_layer.add_child(ln)
+			log_nodes.append(ln)
+	hazard_nodes.clear()
+	for i in range(hazards.size()):
+		var hn := Node2D.new()
+		hn.position = hazards[i]["pos"]
+		hn.draw.connect(_draw_hazard.bind(hn, i))
+		entities_layer.add_child(hn)
+		hazard_nodes.append(hn)
+	mirror_nodes.clear()
+	if not mirror.is_empty():
+		for i in range(5):
+			var mn := Node2D.new()
+			mn.position = _mirror_point(i)
+			mn.draw.connect(_draw_mirror_node.bind(mn, i))
+			entities_layer.add_child(mn)
+			mirror_nodes.append(mn)
 
 	# 5. Beams & Starburst layer
 	beam_overlay_layer = Node2D.new()
@@ -459,7 +525,7 @@ func _build_hud() -> void:
 	var tvb := VBoxContainer.new()
 	tvb.add_theme_constant_override("separation", 2)
 	title_pill.add_child(tvb)
-	tvb.add_child(UiTheme.make_label("%s  %s" % [level_info["code"], level_info["name"]], 21, true, Color(0.30, 0.18, 0.08)))
+	tvb.add_child(UiTheme.make_label("%s  %s%s" % [level_info["code"], level_info["name"], "  ⚡挑戰版" if challenge else ""], 21, true, Color(0.50, 0.18, 0.62) if challenge else Color(0.30, 0.18, 0.08)))
 	var seed_note := "解法 %s%s  ｜  救出：%s" % [layout["seed_tag"], " ⇄" if layout["mirrored"] else "", level_info["animal"]]
 	tvb.add_child(UiTheme.make_label(seed_note, 14, false, Color(0.50, 0.34, 0.20)))
 
@@ -595,7 +661,7 @@ func _refresh_timer_ui() -> void:
 	if timer_lbl == null:
 		return
 	timer_lbl.text = _fmt_time(play_time)
-	var stars := GameData.stars_for(level_id, int(play_time))
+	var stars := GameData.stars_for(level_id, int(play_time), challenge)
 	star_lbl.text = "★".repeat(stars) + "☆".repeat(3 - stars)
 	var col := Color(0.24, 0.38, 0.18) if stars == 3 else (Color(0.70, 0.42, 0.08) if stars == 2 else Color(0.46, 0.40, 0.36))
 	timer_lbl.add_theme_color_override("font_color", col)
@@ -624,6 +690,23 @@ func _build_objective_text() -> String:
 					lever_left += 1
 				else:
 					sw_left += 1
+		var heavy_left := false
+		for c in crates:
+			if int(c["zone"]) == z and not c["locked"] and bool(c["heavy"]):
+				heavy_left = true
+		if heavy_left:
+			todo.append("兩人一起推重木箱")
+			crate_left -= 1
+		if not door.is_empty() and int(door["zone"]) == z and not _door_fixed():
+			todo.append("一人踩黃板開門、另一人進去拉門開關")
+			sw_left -= 1
+		var sync_left := 0
+		for s in switches:
+			if int(s["zone"]) == z and int(s["sync"]) > 0 and not s["active"]:
+				sync_left += 1
+		if sync_left > 0:
+			todo.append("兩支拉桿要一起拉（喊 3、2、1！）")
+			lever_left -= sync_left
 		if crate_left > 0:
 			todo.append("推木箱")
 		if sw_left > 0:
@@ -639,10 +722,9 @@ func _build_objective_text() -> String:
 	if not gate_open:
 		parts.append("解鎖北側木柵")
 	if seq_order.size() > 0 and seq_progress < seq_order.size():
-		var code_names: Array[String] = []
-		for idx in seq_order:
-			code_names.append(str(seq_pads[idx]["label"]))
-		parts.append("順序密碼：%s (%d/%d)" % ["→".join(code_names), seq_progress, seq_order.size()])
+		parts.append("%s (%d/%d)" % [_code_text(), seq_progress, seq_order.size()])
+	if not mirror.is_empty() and not mirror_done:
+		parts.append("轉鏡子把燈塔的光送到星柱 %d/3" % _mirror_reach())
 	if beacons.size() > 0:
 		var lit_c := 0
 		for b in beacons:
@@ -778,8 +860,11 @@ func _on_interact() -> void:
 	for i in range(switches.size()):
 		if not switches[i]["active"] and p.distance_to(switches[i]["pos"]) <= INTERACT_DIST:
 			switches[i]["active"] = true
+			switches[i]["pulled_at"] = elapsed
 			did_any = true
 			AudioManager.play_sfx("interact")
+			if int(switches[i]["sync"]) > 0 and not _sync_group_done(i):
+				_show_banner("快！另一支拉桿也要馬上拉！", 2.0)
 			if NetworkManager.is_connected_peer:
 				NetworkManager.send_msg("sw", {"id": i})
 	for i in range(beacons.size()):
@@ -789,6 +874,22 @@ func _on_interact() -> void:
 			AudioManager.play_sfx("interact")
 			if NetworkManager.is_connected_peer:
 				NetworkManager.send_msg("beacon", {"id": i})
+	if not mirror.is_empty() and not mirror_done:
+		# 一次只轉最近的那面鏡子
+		var best := -1
+		var best_d := INTERACT_DIST
+		for i in range(3):
+			var md := p.distance_to(_mirror_point(i + 1))
+			if md <= best_d:
+				best_d = md
+				best = i
+		for i in [best]:
+			if i >= 0:
+				mirror["rot"][i] = (int(mirror["rot"][i]) + 1) % 4
+				did_any = true
+				AudioManager.play_sfx("interact")
+				if NetworkManager.is_connected_peer:
+					NetworkManager.send_msg("mir", {"id": i, "r": int(mirror["rot"][i])})
 	if did_any:
 		_recompute_mechanisms()
 	else:
@@ -814,6 +915,14 @@ func _process(delta: float) -> void:
 				banner_panel.visible = false
 		if block_msg_t > 0.0:
 			block_msg_t -= delta
+		if heavy_msg_t > 0.0:
+			heavy_msg_t -= delta
+		if code_show_t > 0.0:
+			code_show_t -= delta
+			if code_show_t <= 0.0 and status_lbl:
+				status_lbl.text = _build_objective_text()
+		for i in range(2):
+			char_stun[i] = maxf(0.0, char_stun[i] - delta)
 
 		# Intro overview countdown -> smooth zoom to gameplay follow
 		if intro_overview_timer > 0.0:
@@ -836,6 +945,8 @@ func _process(delta: float) -> void:
 					"x": char_pos[active_char].x,
 					"y": char_pos[active_char].y,
 					"fl": char_facing_left[active_char],
+					"vx": char_vel[active_char].x,
+					"vy": char_vel[active_char].y,
 				})
 			if NetworkManager.is_host:
 				time_sync_accum += delta
@@ -848,6 +959,7 @@ func _process(delta: float) -> void:
 	for sb in sky_bridges:
 		sb["anim"] = move_toward(float(sb["anim"]), 1.0 if bool(sb["open"]) else 0.0, delta * 0.9)
 	gate_anim = move_toward(gate_anim, 1.0 if gate_open else 0.0, delta * 2.4)
+	door_anim = move_toward(door_anim, 1.0 if _door_open() else 0.0, delta * 3.0)
 	pink_depress = move_toward(pink_depress, 1.0 if pink_pressed else 0.0, delta * 7.0)
 	blue_depress = move_toward(blue_depress, 1.0 if blue_pressed else 0.0, delta * 7.0)
 	var target_beam := 1.0 if (pink_pressed and blue_pressed and _all_prereqs_met()) else (0.35 if (pink_pressed or blue_pressed) else 0.0)
@@ -877,12 +989,21 @@ func _update_movement(delta: float) -> void:
 			has_tap_target = false
 		else:
 			dir = diff.normalized()
+	if char_stun[active_char] > 0.0:
+		dir = Vector2.ZERO  # 被搗蛋小動物撞到：暈一下
+
+	# 被推開的位移（兩個角色都要算）
+	for i in range(2):
+		if char_knock[i].length() > 4.0:
+			char_pos[i] = _block_heavy(_clamp_to_island(char_pos[i] + char_knock[i] * delta, char_pos[i], -1), i)
+			char_knock[i] = char_knock[i].move_toward(Vector2.ZERO, delta * 2400.0)
 
 	char_vel[active_char] = dir * MOVE_SPEED
 	if dir.length() > 0.05:
 		char_facing_left[active_char] = dir.x < -0.05
 		char_walk_phase[active_char] += delta * 8.0
 		var next_p := _clamp_to_island(char_pos[active_char] + char_vel[active_char] * delta, char_pos[active_char], active_char)
+		next_p = _block_heavy(next_p, active_char)
 		_try_push_crates(char_pos[active_char], next_p, delta)
 		char_pos[active_char] = next_p
 		if randf() < delta * 10.0:
@@ -905,7 +1026,7 @@ func _update_movement(delta: float) -> void:
 				char_vel[other] = fdir * (MOVE_SPEED * 0.96)
 				char_facing_left[other] = fdir.x < -0.05
 				char_walk_phase[other] += delta * 8.0
-				char_pos[other] = _clamp_to_island(char_pos[other] + char_vel[other] * delta, char_pos[other], other)
+				char_pos[other] = _block_heavy(_clamp_to_island(char_pos[other] + char_vel[other] * delta, char_pos[other], other), other)
 			else:
 				char_vel[other] = Vector2.ZERO
 		else:
@@ -948,6 +1069,15 @@ func _clamp_to_island(p: Vector2, prev_p: Vector2, who: int = -1, allow_bridge: 
 			p.y = stream_y + 34.0
 		elif prev_p.y <= stream_y - 34.0 and p.y > stream_y - 34.0:
 			p.y = stream_y - 34.0
+
+	# 挑戰版：壓板門（關著時整條擋住；開著時只能從中間的門口過）
+	if not door.is_empty():
+		var dy := float(door["y"])
+		var crossing := (prev_p.y >= dy and p.y < dy) or (prev_p.y <= dy and p.y > dy)
+		if crossing and (not _door_open() or absf(p.x - GameData.ISLAND_CENTER.x) > DOOR_GAP):
+			p.y = dy + (22.0 if prev_p.y >= dy else -22.0)
+			if who >= 0 and not _door_open():
+				_block_msg("門關著！要有人踩住黃色壓板才會開")
 
 	# 3. North gate barrier when gate is locked（最後一座島）
 	var gate_y := float(layout.get("gate_y", GameData.GATE_Y))
@@ -1013,7 +1143,7 @@ func _try_push_crates(old_p: Vector2, new_p: Vector2, delta: float) -> void:
 	if move_dir.length() < 0.1:
 		return
 	for i in range(crates.size()):
-		if crates[i]["locked"]:
+		if crates[i]["locked"] or bool(crates[i]["heavy"]):
 			continue
 		var cpos: Vector2 = crates[i]["pos"]
 		if new_p.distance_to(cpos) < 74.0:
@@ -1029,6 +1159,10 @@ func _try_push_crates(old_p: Vector2, new_p: Vector2, delta: float) -> void:
 				NetworkManager.send_msg("crate", {"id": i, "x": crates[i]["pos"].x, "y": crates[i]["pos"].y, "lk": crates[i]["locked"]})
 
 func _recompute_mechanisms() -> void:
+	if not mirror.is_empty() and not mirror_done and _mirror_reach() >= 3:
+		mirror_done = true
+		AudioManager.play_sfx("skill")
+		_show_banner("燈塔的光照到星柱了！", 3.0)
 	# Check bridge unlock
 	if not bool(layout.get("bridge_starts_open", true)):
 		var need_bridge_crate := false
@@ -1059,6 +1193,8 @@ func _recompute_mechanisms() -> void:
 			gate_ok = false
 		for b in beacons:
 			if not b["lit"]: gate_ok = false
+		if not mirror.is_empty() and not mirror_done:
+			gate_ok = false
 		if gate_ok and not gate_open:
 			gate_open = true
 			AudioManager.play_sfx("connect")
@@ -1101,33 +1237,52 @@ func _all_prereqs_met() -> bool:
 		return false
 	for b in beacons:
 		if not b["lit"]: return false
+	if not mirror.is_empty() and not mirror_done:
+		return false
 	return true
 
 func _update_puzzles(_delta: float) -> void:
 	# Sequence pads check
-	if _is_authority() and seq_order.size() > 0 and seq_progress < seq_order.size() and seq_cooldown <= 0.0:
+	# 順序板：「踩上去」那一刻才算（挑戰版密碼同一塊板可能要踩兩次，要先離開再踩）
+	var entered: Array[int] = []
+	for w in range(2):
+		if seq_cooldown > 0.0:
+			break  # 冷卻中先不更新，冷卻結束後還站著的新板子才會算
+		var on := -1
 		for i in range(seq_pads.size()):
-			var ppos: Vector2 = seq_pads[i]["pos"]
-			var stepped := (char_pos[0].distance_to(ppos) < 48.0) or (char_pos[1].distance_to(ppos) < 48.0)
-			if stepped and not seq_pads[i]["lit"]:
-				if i == seq_order[seq_progress]:
-					seq_pads[i]["lit"] = true
-					seq_progress += 1
-					seq_cooldown = 0.35
-					AudioManager.play_sfx("interact")
-					_recompute_mechanisms()
-					_send_seq_state()
-				else:
-					# Wrong order -> reset
-					for sp in seq_pads:
-						sp["lit"] = false
-					seq_progress = 0
-					seq_cooldown = 0.70
-					AudioManager.play_sfx("ping")
-					if status_lbl:
-						status_lbl.text = _build_objective_text()
-					_send_seq_state()
+			if char_pos[w].distance_to(seq_pads[i]["pos"]) < 48.0:
+				on = i
 				break
+		if on >= 0 and on != char_on_pad[w]:
+			entered.append(on)
+		char_on_pad[w] = on
+	if _is_authority() and seq_order.size() > 0 and seq_progress < seq_order.size() and seq_cooldown <= 0.0:
+		for i in entered:
+			if i == seq_order[seq_progress]:
+				seq_progress += 1
+				_refresh_seq_lit()
+				seq_cooldown = 0.35
+				AudioManager.play_sfx("interact")
+				_recompute_mechanisms()
+				_send_seq_state()
+			elif not challenge and bool(seq_pads[i]["lit"]):
+				continue  # 一般版：踩到已經亮的板不算錯
+			else:
+				# Wrong order -> reset
+				seq_progress = 0
+				_refresh_seq_lit()
+				seq_cooldown = 0.70
+				AudioManager.play_sfx("ping")
+				if challenge:
+					_on_code_wrong()
+				if status_lbl:
+					status_lbl.text = _build_objective_text()
+				_send_seq_state()
+			break
+
+	# 挑戰版其他機關
+	if challenge:
+		_update_challenge(_delta)
 
 	# P22：撿碎片（兩人都可以撿）
 	for i in range(shards.size()):
@@ -1145,6 +1300,9 @@ func _update_puzzles(_delta: float) -> void:
 			visited_zone = cz
 			if cz == zones - 1:
 				_show_banner("%s：我在這裡！快來救我！" % level_info["animal"], 3.5)
+				if challenge and not code_seen_final:
+					code_seen_final = true
+					_on_code_wrong(true)
 			else:
 				_show_banner("來到第 %d 座島！" % (cz + 1), 2.5)
 
@@ -1168,8 +1326,11 @@ func _trigger_clear(forced_used_sec: int = -1) -> void:
 	var used_sec := forced_used_sec if forced_used_sec >= 0 else int(round(play_time))
 	if NetworkManager.is_connected_peer and _is_authority():
 		NetworkManager.send_msg("clear", {"used": used_sec})
-	SaveManager.record_level_clear(level_id, used_sec)
-	SaveManager.record_level_shards(level_id, _shards_got())
+	if challenge:
+		SaveManager.record_challenge_clear(level_id, used_sec, _shards_got())
+	else:
+		SaveManager.record_level_clear(level_id, used_sec)
+		SaveManager.record_level_shards(level_id, _shards_got())
 	if NetworkManager.is_connected_peer:
 		NetworkManager.send_msg("sync_slot", {"slot_idx": SaveManager.active_slot, "slot": SaveManager.get_current_slot()})
 
@@ -1239,6 +1400,19 @@ func _update_visuals(delta: float) -> void:
 		switch_nodes[i].queue_redraw()
 	for i in range(beacon_nodes.size()):
 		beacon_nodes[i].queue_redraw()
+	var ln_i := 0
+	for li in range(logs.size()):
+		for k in range(int(logs[li]["count"])):
+			if ln_i < log_nodes.size():
+				log_nodes[ln_i].position = Vector2(_log_x(li, k), float(logs[li]["y"]))
+				log_nodes[ln_i].queue_redraw()
+			ln_i += 1
+	for i in range(hazard_nodes.size()):
+		hazards[i]["pos"] = _hazard_pos(i)
+		hazard_nodes[i].position = hazards[i]["pos"]
+		hazard_nodes[i].queue_redraw()
+	for mn in mirror_nodes:
+		mn.queue_redraw()
 	if cage_node and cage_node.get_child_count() > 1:
 		cage_node.get_child(1).queue_redraw()
 
@@ -1354,6 +1528,10 @@ func _draw_ground_fx() -> void:
 			_draw_prop(c, "fence", Vector2(gp.x - 14.0 - half_gap - seg_w * (float(k) + 0.5), gp.y + 10.0), Color(1, 1, 1, alpha))
 			_draw_prop(c, "fence", Vector2(gp.x + 14.0 + half_gap + seg_w * (float(k) + 0.5), gp.y + 10.0), Color(1, 1, 1, alpha))
 		_draw_prop(c, "lock", gp + Vector2(0, 14.0 - gate_anim * 60.0), Color(1, 1, 1, alpha))
+
+	# 挑戰版：壓板門、同步拉桿、滾木頭跑道
+	if challenge:
+		_draw_challenge_ground(c)
 
 	# 3. Crate target glowing squares
 	for cr in crates:
@@ -1484,6 +1662,12 @@ func _draw_crate(c: Node2D, idx: int) -> void:
 	# P23：立體木箱；推到定位後底下發綠光
 	if locked:
 		_draw_ellipse(c, Vector2(0, 8), 82, 34, Color(0.50, 1.0, 0.56, 0.40 + 0.15 * sin(elapsed * 4.0)))
+	if bool(crates[idx]["heavy"]):
+		# 挑戰版重木箱：比較大、顏色比較深、上面寫「重」
+		_draw_prop(c, "crate", Vector2(0, 8), Color(0.80, 1.0, 0.78) if locked else Color(0.74, 0.66, 0.62), 1.28)
+		if not locked:
+			_draw_heavy_badge(c)
+		return
 	_draw_prop(c, "crate", Vector2(0, 8), Color(0.88, 1.0, 0.86) if locked else Color.WHITE)
 
 func _draw_switch(c: Node2D, idx: int) -> void:
@@ -1563,6 +1747,9 @@ func _draw_beams_and_fx() -> void:
 			_draw_curved_beam(c, layout["pink_plate_pos"] + Vector2(0, -14), cage_top, Color(1.0, 0.72, 0.84, beam_power), Color(1.0, 0.94, 0.56, beam_power))
 		if blue_pressed:
 			_draw_curved_beam(c, layout["blue_plate_pos"] + Vector2(0, -14), cage_top, Color(0.58, 0.88, 1.0, beam_power), Color(1.0, 0.94, 0.56, beam_power))
+
+	# 挑戰版：燈塔反射鏡的光線
+	_draw_mirror_beams(c)
 
 	# Lit beacon constellation links
 	var lit_pts: Array[Vector2] = []
@@ -1696,11 +1883,11 @@ func _open_clear_modal(used_sec: int) -> void:
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 14)
 	card.add_child(vb)
-	vb.add_child(UiTheme.make_label("過關成功！救出%s！" % level_info["animal"], 30, true, Color(0.76, 0.42, 0.08), HORIZONTAL_ALIGNMENT_CENTER))
+	vb.add_child(UiTheme.make_label(("挑戰版過關！" if challenge else "過關成功！") + "救出%s！" % level_info["animal"], 30, true, Color(0.56, 0.22, 0.66) if challenge else Color(0.76, 0.42, 0.08), HORIZONTAL_ALIGNMENT_CENTER))
 	# P22：星星評分與碎片
-	var stars := GameData.stars_for(level_id, used_sec)
+	var stars := GameData.stars_for(level_id, used_sec, challenge)
 	vb.add_child(UiTheme.make_label("★".repeat(stars) + "☆".repeat(3 - stars), 54, true, Color(0.98, 0.70, 0.12), HORIZONTAL_ALIGNMENT_CENTER))
-	var tg := GameData.star_targets(level_id)
+	var tg := GameData.star_targets(level_id, challenge)
 	var next_tip := ""
 	if stars < 3:
 		var goal := tg[0] if stars == 2 else tg[1]
@@ -1775,12 +1962,27 @@ func _on_net_msg(msg: Dictionary) -> void:
 				char_pos[c] = remote_target
 			has_remote_target = true
 			char_facing_left[c] = bool(d.get("fl", false))
+			remote_intent = Vector2(float(d.get("vx", 0.0)), float(d.get("vy", 0.0)))
 	elif t == "seq":
-		var lit_arr: Array = d.get("lit", [])
-		for i in range(mini(lit_arr.size(), seq_pads.size())):
-			seq_pads[i]["lit"] = bool(lit_arr[i])
+		var old_p := seq_progress
 		seq_progress = clampi(int(d.get("p", 0)), 0, seq_order.size())
+		_refresh_seq_lit()
+		if challenge and seq_progress == 0 and old_p > 0:
+			_on_code_wrong()
 		_recompute_mechanisms()
+	elif t == "swr":
+		for idx in d.get("ids", []):
+			var k := int(idx)
+			if k >= 0 and k < switches.size():
+				switches[k]["active"] = false
+				switches[k]["pulled_at"] = -99.0
+		_show_banner("太慢了！兩支拉桿要差不多同時拉", 2.5)
+		_recompute_mechanisms()
+	elif t == "mir":
+		var mi := int(d.get("id", -1))
+		if not mirror.is_empty() and mi >= 0 and mi < 3:
+			mirror["rot"][mi] = int(d.get("r", 0)) % 4
+			_recompute_mechanisms()
 	elif t == "clear":
 		if state == "playing" or state == "paused" or state == "net_wait":
 			modal_overlay.visible = false
@@ -1812,6 +2014,7 @@ func _on_net_msg(msg: Dictionary) -> void:
 		var idx := int(d.get("id", 0))
 		if idx >= 0 and idx < switches.size():
 			switches[idx]["active"] = true
+			switches[idx]["pulled_at"] = elapsed
 			_recompute_mechanisms()
 	elif t == "beacon":
 		var idx := int(d.get("id", 0))
@@ -1901,7 +2104,7 @@ func _make_snapshot() -> Dictionary:
 	var sh_arr: Array = []
 	for x in shards:
 		sh_arr.append(bool(x["got"]))
-	return {"sw": sw, "bc": bc, "cr": cr, "p": seq_progress, "lit": lit_arr, "t": play_time, "h": holding_hands, "sh": sh_arr }
+	return {"sw": sw, "bc": bc, "cr": cr, "p": seq_progress, "lit": lit_arr, "t": play_time, "h": holding_hands, "sh": sh_arr, "mr": (mirror.get("rot", []) as Array).duplicate() }
 
 func _apply_snapshot(d: Dictionary) -> void:
 	var sw: Array = d.get("sw", [])
@@ -1916,10 +2119,12 @@ func _apply_snapshot(d: Dictionary) -> void:
 		if row.size() >= 3:
 			crates[i]["pos"] = Vector2(float(row[0]), float(row[1]))
 			crates[i]["locked"] = bool(row[2])
-	var lit_arr: Array = d.get("lit", [])
-	for i in range(mini(lit_arr.size(), seq_pads.size())):
-		seq_pads[i]["lit"] = bool(lit_arr[i])
 	seq_progress = clampi(int(d.get("p", seq_progress)), 0, seq_order.size())
+	_refresh_seq_lit()
+	var mr: Array = d.get("mr", [])
+	if not mirror.is_empty():
+		for i in range(mini(mr.size(), 3)):
+			mirror["rot"][i] = int(mr[i]) % 4
 	play_time = maxf(0.0, float(d.get("t", play_time)))
 	var sh_arr: Array = d.get("sh", [])
 	for i in range(mini(sh_arr.size(), shards.size())):
@@ -2032,3 +2237,439 @@ func _switch_to_solo() -> void:
 	if btn_switch_char:
 		btn_switch_char.disabled = false
 		btn_switch_char.text = "切換：" + ("芯芯" if active_char == 0 else "星星")
+
+# ==============================================================================
+# 挑戰版機關：重木箱、壓板門、同步拉桿、分開的長密碼、滾木頭、搗蛋小動物、燈塔反射鏡
+# ==============================================================================
+func _door_fixed() -> bool:
+	if door.is_empty():
+		return true
+	var si := int(door["switch_id"])
+	return si >= 0 and si < switches.size() and bool(switches[si]["active"])
+
+func _door_open() -> bool:
+	return door.is_empty() or _door_fixed() or door_pressed
+
+func _sync_group_done(i: int) -> bool:
+	var z := int(switches[i]["zone"])
+	for s in switches:
+		if int(s["zone"]) == z and int(s["sync"]) > 0 and not s["active"]:
+			return false
+	return true
+
+func _refresh_seq_lit() -> void:
+	for sp in seq_pads:
+		sp["lit"] = false
+	for k in range(mini(seq_progress, seq_order.size())):
+		seq_pads[seq_order[k]]["lit"] = true
+
+func _code_names() -> String:
+	var names: Array[String] = []
+	for idx in seq_order:
+		names.append(str(seq_pads[idx]["label"]))
+	return "→".join(names)
+
+# 密碼要不要顯示：一般版一直顯示；挑戰版連線時只有芯芯的手機看得到，單人時只顯示 5 秒
+func _code_text() -> String:
+	if not challenge:
+		return "順序密碼：" + _code_names()
+	if NetworkManager.is_connected_peer:
+		if active_char == 0:
+			return "密碼（只有你看得到，告訴星星！）：" + _code_names()
+		return "密碼在芯芯的手機上，聽芯芯指揮！"
+	if code_show_t > 0.0:
+		return "記住密碼：" + _code_names()
+	return "密碼：？？？（踩錯會再給你看 5 秒）"
+
+func _on_code_wrong(first: bool = false) -> void:
+	if NetworkManager.is_connected_peer:
+		if active_char == 0:
+			_show_banner(("新密碼！" if first else "重來！") + "告訴星星：" + _code_names(), 5.0)
+		else:
+			_show_banner(("問芯芯密碼是什麼！" if first else "踩錯了！再問芯芯一次密碼"), 3.0)
+	else:
+		code_show_t = 5.0
+		_show_banner(("記住密碼（5 秒）：" if first else "踩錯了！再看一次（5 秒）：") + _code_names(), 5.0)
+	if status_lbl:
+		status_lbl.text = _build_objective_text()
+
+func _mirror_point(i: int) -> Vector2:
+	if i == 0:
+		return mirror["source"]
+	if i == 4:
+		return mirror["target"]
+	return Vector2(mirror["nodes"][i - 1])
+
+# 光從光源出發，連續對準的鏡子有幾面（3 = 照到星柱）
+func _mirror_reach() -> int:
+	if mirror.is_empty():
+		return 0
+	var n := 0
+	for i in range(3):
+		if int(mirror["rot"][i]) == int(mirror["correct"][i]):
+			n += 1
+		else:
+			break
+	return n
+
+func _mirror_angle(i: int) -> float:
+	var a := (_mirror_point(i + 2) - _mirror_point(i + 1)).angle()
+	return a + float(int(mirror["rot"][i]) - int(mirror["correct"][i])) * PI * 0.5
+
+# 角色不能穿過還沒推好的重木箱
+func _block_heavy(p: Vector2, _who: int) -> Vector2:
+	for c in crates:
+		if bool(c["heavy"]) and not c["locked"]:
+			var cp: Vector2 = c["pos"]
+			var off := p - cp
+			if off.length() < 70.0:
+				if off.length() < 0.5:
+					off = Vector2(0, 1)
+				p = cp + off.normalized() * 70.0
+	return p
+
+func _zone_entrance(z: int, who: int) -> Vector2:
+	if z <= 0:
+		return layout["xinxin_spawn"] if who == 0 else layout["xingxing_spawn"]
+	return Vector2(GameData.ISLAND_CENTER.x + (-40.0 if who == 0 else 40.0), zone_centers[z].y + GameData.ISLAND_RY - 120.0)
+
+func _char_intent(w: int) -> Vector2:
+	if NetworkManager.is_connected_peer and w != active_char:
+		return remote_intent
+	return char_vel[w]
+
+# 這支手機要負責判定哪些角色（被撞、被推開）：單人＝兩個都要；連線＝只有自己
+func _local_chars() -> Array[int]:
+	var out: Array[int] = [active_char]
+	if not NetworkManager.is_connected_peer:
+		out.append(1 - active_char)
+	return out
+
+func _update_challenge(delta: float) -> void:
+	# 1. 壓板門：有人站在黃色壓板上，門就打開
+	if not door.is_empty():
+		var dp: Vector2 = door["plate"]
+		var was := door_pressed
+		door_pressed = char_pos[0].distance_to(dp) < PLATE_RADIUS or char_pos[1].distance_to(dp) < PLATE_RADIUS
+		if door_pressed and not was and not _door_fixed():
+			AudioManager.play_sfx("interact")
+
+	# 2. 重木箱：兩個人在同一邊一起推才推得動（房主判定）
+	if _is_authority():
+		for i in range(crates.size()):
+			var c: Dictionary = crates[i]
+			if not bool(c["heavy"]) or c["locked"]:
+				continue
+			var cp: Vector2 = c["pos"]
+			var pushing: Array[bool] = [false, false]
+			var offs: Array[Vector2] = [cp - char_pos[0], cp - char_pos[1]]
+			for w in range(2):
+				var it := _char_intent(w)
+				if offs[w].length() < 150.0 and it.length() > 40.0 and it.normalized().dot(offs[w].normalized()) > 0.45:
+					pushing[w] = true
+			# 單人牽手：跟在後面的夥伴也算一起推
+			if not NetworkManager.is_connected_peer and holding_hands:
+				var o := 1 - active_char
+				if pushing[active_char] and offs[o].length() < 230.0 and offs[o].normalized().dot(offs[active_char].normalized()) > 0.3:
+					pushing[o] = true
+			var same_side := offs[0].normalized().dot(offs[1].normalized()) > 0.3
+			if pushing[0] and pushing[1] and same_side:
+				var dir := (offs[0].normalized() + offs[1].normalized()).normalized()
+				var next_c := _clamp_to_island(cp + dir * (MOVE_SPEED * 0.55 * delta), cp, -1, false)
+				c["pos"] = next_c
+				if next_c.distance_to(c["target"]) < 46.0:
+					c["pos"] = c["target"]
+					c["locked"] = true
+					AudioManager.play_sfx("interact")
+					_show_banner("推好了！兩個人一起力氣好大！", 2.5)
+					_recompute_mechanisms()
+				if NetworkManager.is_connected_peer:
+					NetworkManager.send_msg("crate", {"id": i, "x": c["pos"].x, "y": c["pos"].y, "lk": c["locked"]})
+			elif (pushing[0] or pushing[1]) and heavy_msg_t <= 0.0:
+				heavy_msg_t = 4.0
+				_show_banner("好重！要兩個人從同一邊一起推" + ("（單人可以牽手一起推）" if not NetworkManager.is_connected_peer else ""), 2.6)
+
+	# 3. 同步拉桿：只拉一支，時間內另一支沒拉就彈回去（房主判定）
+	if _is_authority():
+		var window := SYNC_WINDOW_NET if NetworkManager.is_connected_peer else SYNC_WINDOW_SOLO
+		var groups := {}
+		for i in range(switches.size()):
+			if int(switches[i]["sync"]) > 0:
+				var z := int(switches[i]["zone"])
+				if not groups.has(z):
+					groups[z] = []
+				groups[z].append(i)
+		for z in groups.keys():
+			var ids: Array = groups[z]
+			var act: Array = []
+			var first_t := INF
+			for i in ids:
+				if switches[i]["active"]:
+					act.append(i)
+					first_t = minf(first_t, float(switches[i]["pulled_at"]))
+			if act.size() > 0 and act.size() < ids.size() and elapsed - first_t > window:
+				for i in act:
+					switches[i]["active"] = false
+					switches[i]["pulled_at"] = -99.0
+				AudioManager.play_sfx("wrong")
+				_show_banner("太慢了！兩支拉桿要差不多同時拉（喊 3、2、1！）", 2.8)
+				if NetworkManager.is_connected_peer:
+					NetworkManager.send_msg("swr", {"ids": act})
+				_recompute_mechanisms()
+
+	# 4. 滾木頭：被撞到回到這座島的入口
+	for li in range(logs.size()):
+		var lg: Dictionary = logs[li]
+		for w in _local_chars():
+			if _zone_at(char_pos[w]) != int(lg["zone"]):
+				continue
+			if absf(char_pos[w].y - float(lg["y"])) > 30.0:
+				continue
+			for k in range(int(lg["count"])):
+				if absf(char_pos[w].x - _log_x(li, k)) < 88.0:
+					_hit_by_log(w, int(lg["zone"]))
+					break
+
+	# 5. 搗蛋小動物：碰到會被推開、暈一下
+	for i in range(hazards.size()):
+		var hz: Dictionary = hazards[i]
+		hz["pos"] = _hazard_pos(i)
+		for w in _local_chars():
+			if char_stun[w] > 0.0 or _zone_at(char_pos[w]) != int(hz["zone"]):
+				continue
+			if char_pos[w].distance_to(hz["pos"]) < 58.0:
+				var away := char_pos[w] - Vector2(hz["pos"])
+				if away.length() < 1.0:
+					away = Vector2(0, 1)
+				char_knock[w] = away.normalized() * 760.0
+				char_stun[w] = 0.7
+				has_tap_target = false
+				AudioManager.play_sfx("wrong")
+				_show_banner(("小螃蟹把%s夾開了！" if hz["kind"] == "crab" else "調皮蜜蜂把%s撞開了！") % ("芯芯" if w == 0 else "星星"), 2.0)
+
+func _hit_by_log(w: int, z: int) -> void:
+	var who: Array[int] = [w]
+	if not NetworkManager.is_connected_peer and holding_hands:
+		who = [0, 1]
+	for q in who:
+		char_pos[q] = _zone_entrance(z, q)
+		char_knock[q] = Vector2.ZERO
+	has_tap_target = false
+	AudioManager.play_sfx("wrong")
+	_show_banner("咚！被滾木頭撞到，回到島的入口了！看準空隙再過", 2.8)
+
+func _log_x(li: int, k: int) -> float:
+	var lg: Dictionary = logs[li]
+	var x0 := float(lg["x0"])
+	var L := float(lg["x1"]) - x0
+	var n := float(lg["count"])
+	return x0 + fposmod(float(lg["phase"]) + play_time * float(lg["speed"]) + float(k) * L / n, L)
+
+func _hazard_pos(i: int) -> Vector2:
+	var hz: Dictionary = hazards[i]
+	if hz["kind"] == "crab":
+		var a: Vector2 = hz["a"]
+		var b: Vector2 = hz["b"]
+		var L := a.distance_to(b)
+		var u := fposmod(play_time * float(hz["speed"]), L * 2.0)
+		return a.lerp(b, (u if u < L else L * 2.0 - u) / L)
+	var ang := play_time * float(hz["speed"])
+	return Vector2(hz["c"]) + Vector2(cos(ang) * float(hz["r"]), sin(ang) * float(hz["r"]) * 0.62)
+
+# ----- 挑戰版畫圖 -----
+func _draw_challenge_ground(c: Node2D) -> void:
+	# 壓板門：一排木柵，中間的門踩住黃色壓板才打開
+	if not door.is_empty():
+		var dy := float(door["y"])
+		var cx := GameData.ISLAND_CENTER.x
+		var seg_w := 1.6 * float(PROP_SIZE["fence"])
+		for k in range(3):
+			var ox := DOOR_GAP + seg_w * (float(k) + 0.5) - 20.0
+			_draw_prop(c, "fence", Vector2(cx - ox, dy + 10.0))
+			_draw_prop(c, "fence", Vector2(cx + ox, dy + 10.0))
+		var da := 1.0 - door_anim
+		if da > 0.02:
+			var slide := door_anim * 70.0
+			_draw_prop(c, "fence", Vector2(cx - 58.0 - slide, dy + 10.0), Color(1.0, 0.92, 0.55, da), 0.82)
+			_draw_prop(c, "fence", Vector2(cx + 58.0 + slide, dy + 10.0), Color(1.0, 0.92, 0.55, da), 0.82)
+		if _door_fixed():
+			c.draw_string_outline(UiTheme.bold(), Vector2(cx - 40, dy - 70), "門開了", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 6, Color(0.2, 0.3, 0.1, 0.9))
+			c.draw_string(UiTheme.bold(), Vector2(cx - 40, dy - 70), "門開了", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(0.7, 1.0, 0.6))
+		# 黃色壓板
+		var dp: Vector2 = door["plate"]
+		var pulse := 0.5 + 0.5 * sin(elapsed * 4.0)
+		_draw_ellipse(c, dp, 74 + pulse * 6.0, 46 + pulse * 4.0, Color(1.0, 0.86, 0.30, 0.30 if door_pressed else 0.16))
+		_draw_ellipse(c, dp + Vector2(0, 8), 64, 36, Color(0.10, 0.12, 0.08, 0.30))
+		_draw_prop(c, "seq_yellow", dp + Vector2(0, 4), Color(1.25, 1.2, 1.05) if door_pressed else Color.WHITE, 1.25)
+		var tl := dp + Vector2(-52, 66)
+		c.draw_string_outline(UiTheme.bold(), tl, "踩住開門", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 6, Color(0.3, 0.2, 0.05, 0.9))
+		c.draw_string(UiTheme.bold(), tl, "踩住開門", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(1.0, 0.92, 0.5))
+		var si := int(door["switch_id"])
+		if si >= 0 and si < switches.size():
+			var sl: Vector2 = Vector2(switches[si]["pos"]) + Vector2(-40, 52)
+			c.draw_string_outline(UiTheme.bold(), sl, "門開關", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, 6, Color(0.3, 0.2, 0.05, 0.9))
+			c.draw_string(UiTheme.bold(), sl, "門開關", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color(1.0, 0.92, 0.5))
+
+	# 同步拉桿：兩支之間一條閃亮虛線；拉了一支後另一支外面有倒數圈
+	var window := SYNC_WINDOW_NET if NetworkManager.is_connected_peer else SYNC_WINDOW_SOLO
+	var by_zone := {}
+	for i in range(switches.size()):
+		if int(switches[i]["sync"]) > 0:
+			var z := int(switches[i]["zone"])
+			if not by_zone.has(z):
+				by_zone[z] = []
+			by_zone[z].append(i)
+	for z in by_zone.keys():
+		var ids: Array = by_zone[z]
+		if ids.size() < 2:
+			continue
+		var a: Vector2 = switches[ids[0]]["pos"]
+		var b: Vector2 = switches[ids[1]]["pos"]
+		var done := bool(switches[ids[0]]["active"]) and bool(switches[ids[1]]["active"])
+		var n := int(a.distance_to(b) / 34.0)
+		for k in range(n):
+			if k % 2 == 0:
+				var t0 := float(k) / float(n)
+				var t1 := float(k + 1) / float(n)
+				var col := Color(0.6, 1.0, 0.6, 0.8) if done else Color.from_hsv(fmod(elapsed * 0.3 + t0, 1.0), 0.5, 1.0, 0.45 + 0.25 * sin(elapsed * 5.0))
+				c.draw_line(a.lerp(b, t0) + Vector2(0, 8), a.lerp(b, t1) + Vector2(0, 8), col, 6.0)
+		var mid := (a + b) * 0.5 + Vector2(-62, -12)
+		var txt := "一起拉！" if not done else "成功！"
+		c.draw_string_outline(UiTheme.bold(), mid, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 30, 7, Color(0.25, 0.12, 0.3, 0.9))
+		c.draw_string(UiTheme.bold(), mid, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 30, Color(1.0, 0.86, 1.0))
+		if not done:
+			for i in ids:
+				if switches[i]["active"]:
+					var left := clampf(1.0 - (elapsed - float(switches[i]["pulled_at"])) / window, 0.0, 1.0)
+					for j in ids:
+						if not switches[j]["active"]:
+							var jp: Vector2 = switches[j]["pos"]
+							c.draw_arc(jp + Vector2(0, -40), 70.0, -PI * 0.5, -PI * 0.5 + TAU * left, 40, Color(1.0, 0.42, 0.42, 0.95), 9.0)
+
+	# 滾木頭跑道
+	for lg in logs:
+		var ly := float(lg["y"])
+		var x0 := float(lg["x0"]) + 60.0
+		var x1 := float(lg["x1"]) - 60.0
+		c.draw_rect(Rect2(x0, ly - 30.0, x1 - x0, 60.0), Color(0.45, 0.30, 0.16, 0.20))
+		var xx := x0
+		while xx < x1:
+			c.draw_line(Vector2(xx, ly - 30.0), Vector2(xx + 30.0, ly - 30.0), Color(0.98, 0.86, 0.5, 0.55), 4.0)
+			c.draw_line(Vector2(xx, ly + 30.0), Vector2(xx + 30.0, ly + 30.0), Color(0.98, 0.86, 0.5, 0.55), 4.0)
+			xx += 60.0
+
+func _draw_log(c: Node2D, li: int, k: int) -> void:
+	var lg: Dictionary = logs[li]
+	var x := c.position.x
+	var edge := minf(x - float(lg["x0"]), float(lg["x1"]) - x)
+	var a := clampf(edge / 140.0, 0.0, 1.0)
+	if a <= 0.02:
+		return
+	_draw_ellipse(c, Vector2(0, 8), 86, 16, Color(0.08, 0.10, 0.06, 0.30 * a))
+	var body := Color(0.58, 0.36, 0.18, a)
+	var dark := Color(0.40, 0.24, 0.12, a)
+	c.draw_rect(Rect2(-72, -50, 144, 46), body)
+	c.draw_circle(Vector2(-72, -27), 23.0, dark)
+	c.draw_circle(Vector2(72, -27), 23.0, Color(0.86, 0.66, 0.40, a))
+	c.draw_arc(Vector2(72, -27), 14.0, 0, TAU, 20, Color(0.62, 0.42, 0.22, a), 3.0)
+	c.draw_arc(Vector2(72, -27), 6.0, 0, TAU, 12, Color(0.62, 0.42, 0.22, a), 3.0)
+	# 滾動的紋路
+	var spin := fposmod(x * 0.12 * signf(float(lg["speed"])), 28.0)
+	var gx := -64.0 + spin
+	while gx < 60.0:
+		c.draw_line(Vector2(gx, -48), Vector2(gx + 6, -6), Color(0.46, 0.28, 0.14, a), 4.0)
+		gx += 28.0
+	c.draw_rect(Rect2(-72, -50, 144, 10), Color(0.72, 0.50, 0.28, a))
+
+var _hazard_tex: Dictionary = {}
+
+func _draw_hazard(c: Node2D, i: int) -> void:
+	var hz: Dictionary = hazards[i]
+	var kind := str(hz["kind"])
+	if not _hazard_tex.has(kind):
+		_hazard_tex[kind] = load("res://assets/sprites/obstacle_%s.png" % kind)
+	var tex: Texture2D = _hazard_tex[kind]
+	var fly := 0.0
+	if kind == "bee":
+		fly = 70.0 + sin(elapsed * 6.0) * 8.0
+	_draw_ellipse(c, Vector2(0, 6), 46 if kind == "crab" else 30, 16 if kind == "crab" else 10, Color(0.08, 0.10, 0.06, 0.32))
+	if tex == null:
+		c.draw_circle(Vector2(0, -40 - fly), 36.0, Color(1, 0.4, 0.3))
+		return
+	var sc := (100.0 if kind == "crab" else 92.0) / float(tex.get_height())
+	var sz := tex.get_size() * sc
+	var face := 1.0
+	if kind == "bee":
+		face = -1.0 if sin(play_time * float(hz["speed"])) > 0.0 else 1.0
+	c.draw_set_transform(Vector2(0, -fly - sz.y * 0.5 + 6.0), sin(elapsed * 9.0) * 0.08 if kind == "crab" else 0.0, Vector2(face, 1.0))
+	c.draw_texture_rect(tex, Rect2(-sz * 0.5, sz), false)
+	c.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+func _draw_mirror_node(c: Node2D, i: int) -> void:
+	if i == 4:
+		# 星柱（光照到就亮）
+		_draw_ellipse(c, Vector2(0, 8), 40, 16, Color(0.08, 0.12, 0.06, 0.34))
+		_draw_prop(c, "beacon_on" if mirror_done else "beacon_off", Vector2(0, 6))
+		if mirror_done:
+			var gl := 0.30 + 0.10 * sin(elapsed * 3.0)
+			c.draw_circle(Vector2(0, -100), 50.0, Color(1.0, 0.92, 0.44, gl))
+		return
+	# 木柱底座
+	_draw_ellipse(c, Vector2(0, 8), 34, 13, Color(0.08, 0.12, 0.06, 0.34))
+	c.draw_rect(Rect2(-9, -64, 18, 68), Color(0.52, 0.34, 0.18))
+	c.draw_rect(Rect2(-9, -64, 6, 68), Color(0.66, 0.46, 0.26))
+	if i == 0:
+		# 燈塔光源
+		var pl := 0.5 + 0.5 * sin(elapsed * 4.0)
+		c.draw_circle(Vector2(0, -84), 46.0 + pl * 6.0, Color(1.0, 0.92, 0.5, 0.25))
+		c.draw_circle(Vector2(0, -84), 26.0, Color(1.0, 0.86, 0.36))
+		c.draw_circle(Vector2(0, -84), 14.0, Color(1.0, 0.98, 0.84))
+		c.draw_string_outline(UiTheme.bold(), Vector2(-44, 42), "燈塔光", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 6, Color(0.3, 0.2, 0.05, 0.9))
+		c.draw_string(UiTheme.bold(), Vector2(-44, 42), "燈塔光", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(1.0, 0.92, 0.5))
+		return
+	# 反射鏡：圓形鏡面＋箭頭（箭頭指向的方向就是光會跑去的方向）
+	var mi := i - 1
+	var lit := _mirror_reach() >= mi
+	var ok := int(mirror["rot"][mi]) == int(mirror["correct"][mi]) and lit
+	var center := Vector2(0, -88)
+	c.draw_circle(center, 46.0, Color(0.38, 0.56, 0.82) if not ok else Color(0.40, 0.80, 0.46))
+	c.draw_circle(center, 38.0, Color(0.88, 0.94, 1.0) if lit else Color(0.70, 0.76, 0.84))
+	c.draw_circle(center + Vector2(-9, -10), 8.0, Color(1, 1, 1, 0.8))
+	var ang := _mirror_angle(mi)
+	var dir := Vector2(cos(ang), sin(ang))
+	var tip := center + dir * 32.0
+	var tail := center - dir * 24.0
+	var nrm := Vector2(-dir.y, dir.x)
+	var acol := Color(0.98, 0.56, 0.22) if not ok else Color(0.22, 0.62, 0.26)
+	c.draw_line(tail, tip - dir * 10.0, acol, 8.0)
+	c.draw_colored_polygon(PackedVector2Array([tip, tip - dir * 18.0 + nrm * 13.0, tip - dir * 18.0 - nrm * 13.0]), acol)
+	var lbl := str(mi + 1)
+	c.draw_string_outline(UiTheme.bold(), Vector2(-8, 40), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, 6, Color(0.1, 0.15, 0.3, 0.9))
+	c.draw_string(UiTheme.bold(), Vector2(-8, 40), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, Color(0.8, 0.92, 1.0))
+
+func _draw_mirror_beams(c: Node2D) -> void:
+	if mirror.is_empty():
+		return
+	var reach := _mirror_reach()
+	var pts: Array[Vector2] = [_mirror_point(0) + Vector2(0, -84)]
+	for i in range(reach + 1):
+		if i + 1 <= 4:
+			pts.append(_mirror_point(i + 1) + Vector2(0, -88 if i + 1 < 4 else -100))
+	var fl := 0.8 + 0.2 * sin(elapsed * 6.0)
+	for k in range(pts.size() - 1):
+		c.draw_line(pts[k], pts[k + 1], Color(1.0, 0.92, 0.46, 0.35 * fl), 22.0)
+		c.draw_line(pts[k], pts[k + 1], Color(1.0, 0.98, 0.82, 0.95), 7.0)
+	# 光停在第一面沒對準的鏡子：往箭頭方向射出一小段（提示要轉哪一面）
+	if reach < 3:
+		var mp := _mirror_point(reach + 1) + Vector2(0, -88)
+		var ang := _mirror_angle(reach)
+		var end := mp + Vector2(cos(ang), sin(ang)) * 160.0
+		c.draw_line(mp, end, Color(1.0, 0.92, 0.46, 0.25), 16.0)
+		c.draw_line(mp, end, Color(1.0, 0.98, 0.82, 0.55), 5.0)
+
+func _draw_heavy_badge(c: Node2D) -> void:
+	c.draw_circle(Vector2(0, -150), 30.0, Color(0.30, 0.30, 0.34))
+	c.draw_circle(Vector2(0, -150), 25.0, Color(0.92, 0.88, 0.80))
+	c.draw_string(UiTheme.bold(), Vector2(-16, -139), "重", HORIZONTAL_ALIGNMENT_LEFT, -1, 30, Color(0.30, 0.18, 0.10))
+	c.draw_string_outline(UiTheme.bold(), Vector2(-46, 52), "兩人推", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 6, Color(0.2, 0.15, 0.1, 0.9))
+	c.draw_string(UiTheme.bold(), Vector2(-46, 52), "兩人推", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(1.0, 0.9, 0.7))

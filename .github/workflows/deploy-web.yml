@@ -78,6 +78,12 @@ jobs:
           if ! grep -q "^LEVELTEST PASS" levels.log; then
             echo "::error::關卡測試沒通過，停止發佈"; exit 1
           fi
+          # 挑戰版 20 關 × 2 組：實際操作每個新機關，最後過關
+          timeout 900 ./godot --headless --path . res://tests/test_challenge.tscn > challenge.log 2>&1 || true
+          grep -E "^CHTEST (FAIL|測)|SCRIPT ERROR" challenge.log || true
+          if ! grep -q "^CHTEST PASS" challenge.log; then
+            echo "::error::挑戰版測試沒通過，停止發佈"; exit 1
+          fi
           ./godot --headless --path . --export-release "Web" build/web/index.html
           test -f build/web/index.html
           touch build/web/.nojekyll
