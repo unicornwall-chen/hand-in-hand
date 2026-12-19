@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get install -y -qq xvfb > /dev/null
           mkdir -p shots
-          SHOT_DIR=$PWD/shots timeout 120 xvfb-run -a -s "-screen 0 720x1280x24" ./godot --path . --rendering-driver opengl3 --resolution 720x1280 res://tests/shots_challenge.tscn > shots.log 2>&1 || true
+          SHOT_DIR=$PWD/shots timeout 120 xvfb-run -a -s "-screen 0 720x1280x24" ./godot --path . --rendering-driver opengl3 --resolution 720x1280 res://tests/shots.tscn > shots.log 2>&1 || true
           grep -E "SHOT|SCRIPT ERROR|ERROR" -A2 shots.log | head -40
           ls -la shots
           for f in shots/*.jpg; do echo "SHOTB64 $(basename "$f") $(base64 -w0 "$f")"; done
