@@ -10,6 +10,7 @@ var settings: Dictionary = {
 	"bgm_volume": 0.75,
 	"sfx_volume": 0.85,
 	"high_contrast": false,
+	"hints": "hidden", # "hidden"：按「提示」才看得到；"always"：一直顯示
 }
 
 func _ready() -> void:

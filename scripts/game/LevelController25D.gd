@@ -144,6 +144,19 @@ const SYNC_WINDOW_NET: float = 2.5
 const SYNC_WINDOW_SOLO: float = 4.0
 const DOOR_GAP: float = 120.0
 
+# 拉木箱：按「互動機關」抓住旁邊的木箱，往後走就能拉；再按一次放開
+var grab: Array[int] = [-1, -1]
+var grab_off: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]
+var heavy_pull_on: Dictionary = {}   # 重木箱 index → 兩人一起抓住時的相對位置
+var pull_msg_t: float = 0.0
+const GRAB_DIST: float = 125.0
+
+# 提示：預設隱藏，按「提示」才顯示要做什麼（設定裡可改成一直顯示）
+var hint_t: float = 0.0
+var hint_uses: int = 0
+var stuck_t: float = 0.0
+var stuck_nudged: bool = false
+
 func setup(p_level_id: int, p_seed: int, p_challenge: bool = false) -> void:
 	level_id = p_level_id
 	level_seed = p_seed
@@ -553,6 +566,12 @@ func _build_hud() -> void:
 	)
 	top_row.add_child(btn_cam)
 
+	# 提示按鈕
+	var btn_hint := UiTheme.make_button("提示", Color(1.0, 0.95, 0.62, 0.95), Color(0.42, 0.30, 0.04), 18, 56)
+	btn_hint.custom_minimum_size.x = 76
+	btn_hint.pressed.connect(_on_hint)
+	top_row.add_child(btn_hint)
+
 	# Pause Button
 	var btn_pause := UiTheme.make_button("暫停", Color(1.0, 0.92, 0.78, 0.95), Color(0.36, 0.22, 0.12), 18, 56)
 	btn_pause.custom_minimum_size.x = 76
@@ -670,7 +689,38 @@ func _fmt_time(sec: float) -> String:
 	var s := maxi(0, int(ceil(sec)))
 	return "%02d:%02d" % [s / 60, s % 60]
 
+func _hints_hidden() -> bool:
+	return str(SaveManager.settings.get("hints", "hidden")) != "always" and hint_t <= 0.0
+
+# 提示文字：隱藏模式下給比較模糊的說法，讓小孩自己發現
+func _tip(full: String, vague: String) -> String:
+	return vague if _hints_hidden() else full
+
+func _on_hint() -> void:
+	if state != "playing":
+		return
+	AudioManager.play_sfx("btn")
+	hint_t = 9.0
+	hint_uses += 1
+	stuck_t = 0.0
+	stuck_nudged = false
+	if status_lbl:
+		status_lbl.text = _build_objective_text()
+	_show_banner("提示：" + _full_objective_text().split("  ｜  碎片")[0], 6.0)
+
 func _build_objective_text() -> String:
+	if not _hints_hidden():
+		return _full_objective_text()
+	# 隱藏提示：只顯示在第幾座島、密碼（密碼本身是機關的一部分）、碎片
+	var z := _zone_index_of(char_pos[active_char]) if zone_centers.size() > 0 else 0
+	var parts: Array[String] = ["第 %d / %d 座島" % [z + 1, zones]]
+	if z == zones - 1 and seq_order.size() > 0 and seq_progress < seq_order.size():
+		parts.append("%s (%d/%d)" % [_code_text(), seq_progress, seq_order.size()])
+	if shards.size() > 0:
+		parts.append("碎片 %d/3" % _shards_got())
+	return "  ｜  ".join(parts) + "  ｜  不知道怎麼做？按「提示」"
+
+func _full_objective_text() -> String:
 	# P22：顯示目前所在那座島要做的事（字短、7 歲看得懂）
 	var z := _zone_index_of(char_pos[active_char]) if zone_centers.size() > 0 else 0
 	var shard_txt := "  ｜  碎片 %d/3" % _shards_got() if shards.size() > 0 else ""
@@ -857,6 +907,11 @@ func _on_interact() -> void:
 		return
 	var p := char_pos[active_char]
 	var did_any := false
+	# 正在拉木箱：再按一次放開
+	if grab[active_char] >= 0:
+		_set_grab(active_char, -1)
+		AudioManager.play_sfx("btn")
+		return
 	for i in range(switches.size()):
 		if not switches[i]["active"] and p.distance_to(switches[i]["pos"]) <= INTERACT_DIST:
 			switches[i]["active"] = true
@@ -864,7 +919,7 @@ func _on_interact() -> void:
 			did_any = true
 			AudioManager.play_sfx("interact")
 			if int(switches[i]["sync"]) > 0 and not _sync_group_done(i):
-				_show_banner("快！另一支拉桿也要馬上拉！", 2.0)
+				_show_banner(_tip("快！另一支拉桿也要馬上拉！", "喀！拉桿動了一下…"), 2.0)
 			if NetworkManager.is_connected_peer:
 				NetworkManager.send_msg("sw", {"id": i})
 	for i in range(beacons.size()):
@@ -890,6 +945,22 @@ func _on_interact() -> void:
 				AudioManager.play_sfx("interact")
 				if NetworkManager.is_connected_peer:
 					NetworkManager.send_msg("mir", {"id": i, "r": int(mirror["rot"][i])})
+	if not did_any:
+		# 旁邊有木箱：抓住它（往後走就能拉出來）
+		var best_c := -1
+		var best_cd := INF
+		for i in range(crates.size()):
+			if crates[i]["locked"]:
+				continue
+			var cd := p.distance_to(crates[i]["pos"])
+			if cd <= GRAB_DIST + (15.0 if bool(crates[i]["heavy"]) else 0.0) and cd < best_cd:
+				best_cd = cd
+				best_c = i
+		if best_c >= 0:
+			_set_grab(active_char, best_c)
+			AudioManager.play_sfx("handhold")
+			_show_banner("抓住木箱了！往後走可以拉，再按一次放開", 2.6)
+			return
 	if did_any:
 		_recompute_mechanisms()
 	else:
@@ -917,6 +988,16 @@ func _process(delta: float) -> void:
 			block_msg_t -= delta
 		if heavy_msg_t > 0.0:
 			heavy_msg_t -= delta
+		if pull_msg_t > 0.0:
+			pull_msg_t -= delta
+		if hint_t > 0.0:
+			hint_t -= delta
+			if hint_t <= 0.0 and status_lbl:
+				status_lbl.text = _build_objective_text()
+		stuck_t += delta
+		if stuck_t > 75.0 and not stuck_nudged and _hints_hidden():
+			stuck_nudged = true
+			_show_banner("卡住了嗎？可以按右上角的「提示」喔", 4.0)
 		if code_show_t > 0.0:
 			code_show_t -= delta
 			if code_show_t <= 0.0 and status_lbl:
@@ -998,7 +1079,11 @@ func _update_movement(delta: float) -> void:
 			char_pos[i] = _block_heavy(_clamp_to_island(char_pos[i] + char_knock[i] * delta, char_pos[i], -1), i)
 			char_knock[i] = char_knock[i].move_toward(Vector2.ZERO, delta * 2400.0)
 
-	char_vel[active_char] = dir * MOVE_SPEED
+	# 拉重木箱時走比較慢
+	var spd := MOVE_SPEED
+	if grab[active_char] >= 0 and grab[active_char] < crates.size() and bool(crates[grab[active_char]]["heavy"]) and heavy_pull_on.has(grab[active_char]):
+		spd = MOVE_SPEED * 0.6
+	char_vel[active_char] = dir * spd
 	if dir.length() > 0.05:
 		char_facing_left[active_char] = dir.x < -0.05
 		char_walk_phase[active_char] += delta * 8.0
@@ -1015,6 +1100,8 @@ func _update_movement(delta: float) -> void:
 			})
 	else:
 		char_vel[active_char] = Vector2.ZERO
+
+	_update_grabs(delta)
 
 	# Hand-hold companion follow (in single-player mode)
 	if not NetworkManager.is_connected_peer:
@@ -1077,7 +1164,7 @@ func _clamp_to_island(p: Vector2, prev_p: Vector2, who: int = -1, allow_bridge: 
 		if crossing and (not _door_open() or absf(p.x - GameData.ISLAND_CENTER.x) > DOOR_GAP):
 			p.y = dy + (22.0 if prev_p.y >= dy else -22.0)
 			if who >= 0 and not _door_open():
-				_block_msg("門關著！要有人踩住黃色壓板才會開")
+				_block_msg(_tip("門關著！要有人踩住黃色壓板才會開", "門打不開…附近有沒有什麼可以踩的？"))
 
 	# 3. North gate barrier when gate is locked（最後一座島）
 	var gate_y := float(layout.get("gate_y", GameData.GATE_Y))
@@ -1122,7 +1209,7 @@ const BRIDGE_PARTNER_DIST: float = 200.0
 
 func _can_walk_bridge(who: int, p: Vector2, prev_p: Vector2) -> bool:
 	if not holding_hands:
-		_block_msg("彩虹橋好高！要牽著手才敢走喔")
+		_block_msg(_tip("彩虹橋好高！要牽著手才敢走喔", "彩虹橋好高…一個人不敢走"))
 		return false
 	var other := char_pos[1 - who]
 	var nd := p.distance_to(other)
@@ -1143,7 +1230,7 @@ func _try_push_crates(old_p: Vector2, new_p: Vector2, delta: float) -> void:
 	if move_dir.length() < 0.1:
 		return
 	for i in range(crates.size()):
-		if crates[i]["locked"] or bool(crates[i]["heavy"]):
+		if crates[i]["locked"] or bool(crates[i]["heavy"]) or grab[0] == i or grab[1] == i:
 			continue
 		var cpos: Vector2 = crates[i]["pos"]
 		if new_p.distance_to(cpos) < 74.0:
@@ -1159,6 +1246,8 @@ func _try_push_crates(old_p: Vector2, new_p: Vector2, delta: float) -> void:
 				NetworkManager.send_msg("crate", {"id": i, "x": crates[i]["pos"].x, "y": crates[i]["pos"].y, "lk": crates[i]["locked"]})
 
 func _recompute_mechanisms() -> void:
+	stuck_t = 0.0
+	stuck_nudged = false
 	if not mirror.is_empty() and not mirror_done and _mirror_reach() >= 3:
 		mirror_done = true
 		AudioManager.play_sfx("skill")
@@ -1591,6 +1680,15 @@ func _draw_ground_fx() -> void:
 		var mid := (p0 + p1) * 0.5 + Vector2(0, -14 + sin(elapsed * 5.0) * 5.0)
 		c.draw_circle(mid, 14.0, Color(1.0, 0.48, 0.64, 0.92))
 
+	# 拉木箱：角色和木箱之間畫一條繩子
+	for w in range(2):
+		if grab[w] >= 0 and grab[w] < crates.size():
+			var cp2: Vector2 = Vector2(crates[grab[w]]["pos"]) + Vector2(0, -40)
+			var hp2 := char_pos[w] + Vector2(0, -60)
+			c.draw_line(hp2, cp2, Color(0.46, 0.30, 0.14, 0.95), 7.0)
+			c.draw_line(hp2, cp2, Color(0.80, 0.62, 0.36, 0.95), 3.0)
+			c.draw_circle(hp2, 9.0, Color(1.0, 0.86, 0.70))
+
 	# 8. Soft contact shadows under characters & cage
 	_draw_ellipse(c, char_pos[0] + Vector2(0, 6), 54, 20, Color(0.08, 0.14, 0.06, 0.34))
 	_draw_ellipse(c, char_pos[1] + Vector2(0, 6), 50, 19, Color(0.08, 0.14, 0.06, 0.34))
@@ -1895,6 +1993,10 @@ func _open_clear_modal(used_sec: int) -> void:
 	vb.add_child(UiTheme.make_label("用時 %02d:%02d%s" % [used_sec / 60, used_sec % 60, next_tip], 21, true, Color(0.30, 0.46, 0.20), HORIZONTAL_ALIGNMENT_CENTER))
 	var got := _shards_got()
 	vb.add_child(UiTheme.make_label("星光碎片 %d / 3%s" % [got, "  全部找到了！" if got == 3 else ""], 21, true, Color(0.22, 0.48, 0.70), HORIZONTAL_ALIGNMENT_CENTER))
+	if hint_uses == 0:
+		vb.add_child(UiTheme.make_label("沒看提示就過關，好厲害！", 20, true, Color(0.30, 0.50, 0.24), HORIZONTAL_ALIGNMENT_CENTER))
+	else:
+		vb.add_child(UiTheme.make_label("看了 %d 次提示，下次試試自己發現！" % hint_uses, 19, false, Color(0.50, 0.40, 0.24), HORIZONTAL_ALIGNMENT_CENTER))
 	vb.add_child(UiTheme.make_label("%s：謝謝芯芯和星星！" % level_info["animal"], 22, true, Color(0.62, 0.30, 0.36), HORIZONTAL_ALIGNMENT_CENTER))
 	vb.add_child(UiTheme.make_label(str(level_info["animal_bio"]), 18, false, Color(0.44, 0.30, 0.18), HORIZONTAL_ALIGNMENT_CENTER))
 
@@ -1976,8 +2078,13 @@ func _on_net_msg(msg: Dictionary) -> void:
 			if k >= 0 and k < switches.size():
 				switches[k]["active"] = false
 				switches[k]["pulled_at"] = -99.0
-		_show_banner("太慢了！兩支拉桿要差不多同時拉", 2.5)
+		_show_banner(_tip("太慢了！兩支拉桿要差不多同時拉", "拉桿又彈回去了…"), 2.5)
 		_recompute_mechanisms()
+	elif t == "grab":
+		var gc := int(d.get("c", -1))
+		if gc >= 0 and gc < 2:
+			grab[gc] = int(d.get("id", -1))
+			grab_off[gc] = Vector2(float(d.get("ox", 0.0)), float(d.get("oy", 0.0)))
 	elif t == "mir":
 		var mi := int(d.get("id", -1))
 		if not mirror.is_empty() and mi >= 0 and mi < 3:
@@ -2279,7 +2386,7 @@ func _code_text() -> String:
 		return "密碼在芯芯的手機上，聽芯芯指揮！"
 	if code_show_t > 0.0:
 		return "記住密碼：" + _code_names()
-	return "密碼：？？？（踩錯會再給你看 5 秒）"
+	return "密碼：？？？（踩錯會再看到一次）"
 
 func _on_code_wrong(first: bool = false) -> void:
 	if NetworkManager.is_connected_peer:
@@ -2387,7 +2494,7 @@ func _update_challenge(delta: float) -> void:
 					NetworkManager.send_msg("crate", {"id": i, "x": c["pos"].x, "y": c["pos"].y, "lk": c["locked"]})
 			elif (pushing[0] or pushing[1]) and heavy_msg_t <= 0.0:
 				heavy_msg_t = 4.0
-				_show_banner("好重！要兩個人從同一邊一起推" + ("（單人可以牽手一起推）" if not NetworkManager.is_connected_peer else ""), 2.6)
+				_show_banner(_tip("好重！要兩個人從同一邊一起推" + ("（單人可以牽手一起推）" if not NetworkManager.is_connected_peer else ""), "好重！一個人推不動…"), 2.6)
 
 	# 3. 同步拉桿：只拉一支，時間內另一支沒拉就彈回去（房主判定）
 	if _is_authority():
@@ -2412,7 +2519,7 @@ func _update_challenge(delta: float) -> void:
 					switches[i]["active"] = false
 					switches[i]["pulled_at"] = -99.0
 				AudioManager.play_sfx("wrong")
-				_show_banner("太慢了！兩支拉桿要差不多同時拉（喊 3、2、1！）", 2.8)
+				_show_banner(_tip("太慢了！兩支拉桿要差不多同時拉（喊 3、2、1！）", "拉桿又彈回去了…"), 2.8)
 				if NetworkManager.is_connected_peer:
 					NetworkManager.send_msg("swr", {"ids": act})
 				_recompute_mechanisms()
@@ -2456,7 +2563,7 @@ func _hit_by_log(w: int, z: int) -> void:
 		char_knock[q] = Vector2.ZERO
 	has_tap_target = false
 	AudioManager.play_sfx("wrong")
-	_show_banner("咚！被滾木頭撞到，回到島的入口了！看準空隙再過", 2.8)
+	_show_banner(_tip("咚！被滾木頭撞到，回到島的入口了！看準空隙再過", "咚！被滾木頭撞回入口了！"), 2.8)
 
 func _log_x(li: int, k: int) -> float:
 	var lg: Dictionary = logs[li]
@@ -2501,14 +2608,15 @@ func _draw_challenge_ground(c: Node2D) -> void:
 		_draw_ellipse(c, dp, 74 + pulse * 6.0, 46 + pulse * 4.0, Color(1.0, 0.86, 0.30, 0.30 if door_pressed else 0.16))
 		_draw_ellipse(c, dp + Vector2(0, 8), 64, 36, Color(0.10, 0.12, 0.08, 0.30))
 		_draw_prop(c, "seq_yellow", dp + Vector2(0, 4), Color(1.25, 1.2, 1.05) if door_pressed else Color.WHITE, 1.25)
-		var tl := dp + Vector2(-52, 66)
-		c.draw_string_outline(UiTheme.bold(), tl, "踩住開門", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 6, Color(0.3, 0.2, 0.05, 0.9))
-		c.draw_string(UiTheme.bold(), tl, "踩住開門", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(1.0, 0.92, 0.5))
-		var si := int(door["switch_id"])
-		if si >= 0 and si < switches.size():
-			var sl: Vector2 = Vector2(switches[si]["pos"]) + Vector2(-40, 52)
-			c.draw_string_outline(UiTheme.bold(), sl, "門開關", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, 6, Color(0.3, 0.2, 0.05, 0.9))
-			c.draw_string(UiTheme.bold(), sl, "門開關", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color(1.0, 0.92, 0.5))
+		if not _hints_hidden():
+			var tl := dp + Vector2(-52, 66)
+			c.draw_string_outline(UiTheme.bold(), tl, "踩住開門", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 6, Color(0.3, 0.2, 0.05, 0.9))
+			c.draw_string(UiTheme.bold(), tl, "踩住開門", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(1.0, 0.92, 0.5))
+			var si := int(door["switch_id"])
+			if si >= 0 and si < switches.size():
+				var sl: Vector2 = Vector2(switches[si]["pos"]) + Vector2(-40, 52)
+				c.draw_string_outline(UiTheme.bold(), sl, "門開關", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, 6, Color(0.3, 0.2, 0.05, 0.9))
+				c.draw_string(UiTheme.bold(), sl, "門開關", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color(1.0, 0.92, 0.5))
 
 	# 同步拉桿：兩支之間一條閃亮虛線；拉了一支後另一支外面有倒數圈
 	var window := SYNC_WINDOW_NET if NetworkManager.is_connected_peer else SYNC_WINDOW_SOLO
@@ -2534,7 +2642,7 @@ func _draw_challenge_ground(c: Node2D) -> void:
 				var col := Color(0.6, 1.0, 0.6, 0.8) if done else Color.from_hsv(fmod(elapsed * 0.3 + t0, 1.0), 0.5, 1.0, 0.45 + 0.25 * sin(elapsed * 5.0))
 				c.draw_line(a.lerp(b, t0) + Vector2(0, 8), a.lerp(b, t1) + Vector2(0, 8), col, 6.0)
 		var mid := (a + b) * 0.5 + Vector2(-62, -12)
-		var txt := "一起拉！" if not done else "成功！"
+		var txt := ("一起拉！" if not _hints_hidden() else "") if not done else "成功！"
 		c.draw_string_outline(UiTheme.bold(), mid, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 30, 7, Color(0.25, 0.12, 0.3, 0.9))
 		c.draw_string(UiTheme.bold(), mid, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 30, Color(1.0, 0.86, 1.0))
 		if not done:
@@ -2671,5 +2779,96 @@ func _draw_heavy_badge(c: Node2D) -> void:
 	c.draw_circle(Vector2(0, -150), 30.0, Color(0.30, 0.30, 0.34))
 	c.draw_circle(Vector2(0, -150), 25.0, Color(0.92, 0.88, 0.80))
 	c.draw_string(UiTheme.bold(), Vector2(-16, -139), "重", HORIZONTAL_ALIGNMENT_LEFT, -1, 30, Color(0.30, 0.18, 0.10))
-	c.draw_string_outline(UiTheme.bold(), Vector2(-46, 52), "兩人推", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 6, Color(0.2, 0.15, 0.1, 0.9))
-	c.draw_string(UiTheme.bold(), Vector2(-46, 52), "兩人推", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(1.0, 0.9, 0.7))
+	if not _hints_hidden():
+		c.draw_string_outline(UiTheme.bold(), Vector2(-46, 52), "兩人推", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 6, Color(0.2, 0.15, 0.1, 0.9))
+		c.draw_string(UiTheme.bold(), Vector2(-46, 52), "兩人推", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color(1.0, 0.9, 0.7))
+
+# ===== 拉木箱 =====
+func _set_grab(w: int, idx: int) -> void:
+	grab[w] = idx
+	if idx >= 0:
+		grab_off[w] = Vector2(crates[idx]["pos"]) - char_pos[w]
+	if w == active_char and btn_interact:
+		btn_interact.text = "放開木箱" if idx >= 0 else "互動機關"
+	if NetworkManager.is_connected_peer and w == active_char:
+		NetworkManager.send_msg("grab", {"c": w, "id": idx, "ox": grab_off[w].x, "oy": grab_off[w].y})
+
+func _crate_moved(i: int) -> void:
+	var c: Dictionary = crates[i]
+	if Vector2(c["pos"]).distance_to(c["target"]) < 42.0:
+		c["pos"] = c["target"]
+		c["locked"] = true
+		AudioManager.play_sfx("interact")
+		for w in range(2):
+			if grab[w] == i:
+				if w == active_char:
+					_set_grab(w, -1)
+				else:
+					grab[w] = -1
+		_recompute_mechanisms()
+	if NetworkManager.is_connected_peer:
+		NetworkManager.send_msg("crate", {"id": i, "x": c["pos"].x, "y": c["pos"].y, "lk": c["locked"]})
+
+func _update_grabs(_delta: float) -> void:
+	# 一般木箱：抓住的人往哪走，木箱就跟著（這支手機負責自己的角色）
+	for w in _local_chars():
+		var gi := grab[w]
+		if gi < 0 or gi >= crates.size():
+			continue
+		var c: Dictionary = crates[gi]
+		if c["locked"]:
+			grab[w] = -1
+			continue
+		if bool(c["heavy"]):
+			continue
+		var cp: Vector2 = c["pos"]
+		var want := char_pos[w] + grab_off[w]
+		if want.distance_to(cp) < 0.5:
+			continue
+		var np := _clamp_to_island(want, cp, -1, false)
+		c["pos"] = np
+		if char_pos[w].distance_to(np) > 175.0:
+			if w == active_char:
+				_set_grab(w, -1)
+			else:
+				grab[w] = -1
+			_show_banner("木箱卡住了，先放開囉", 2.0)
+			continue
+		_crate_moved(gi)
+
+	# 重木箱：兩個人都抓住（單人＝牽手時抓住）才拉得動（房主判定）
+	if not _is_authority():
+		return
+	for i in range(crates.size()):
+		var c: Dictionary = crates[i]
+		if not bool(c["heavy"]) or c["locked"]:
+			heavy_pull_on.erase(i)
+			continue
+		var solo_pair := not NetworkManager.is_connected_peer and holding_hands and grab[active_char] == i
+		var both := (grab[0] == i and grab[1] == i) or solo_pair
+		var anchor: Vector2 = char_pos[active_char] if solo_pair else (char_pos[0] + char_pos[1]) * 0.5
+		if not both:
+			heavy_pull_on.erase(i)
+			if (grab[0] == i or grab[1] == i) and pull_msg_t <= 0.0:
+				pull_msg_t = 4.0
+				_show_banner(_tip("好重！要兩個人一起抓住才拉得動" + ("（單人可以牽手再抓）" if not NetworkManager.is_connected_peer else ""), "好重！一個人拉不動…"), 2.6)
+			continue
+		if not heavy_pull_on.has(i):
+			heavy_pull_on[i] = Vector2(c["pos"]) - anchor
+			continue
+		var cp: Vector2 = c["pos"]
+		var want: Vector2 = anchor + Vector2(heavy_pull_on[i])
+		if want.distance_to(cp) < 0.5:
+			continue
+		# 重木箱拉起來比較慢
+		var stepv := (want - cp).limit_length(MOVE_SPEED * 0.6 * _delta)
+		c["pos"] = _clamp_to_island(cp + stepv, cp, -1, false)
+		if char_pos[active_char].distance_to(c["pos"]) > 230.0:
+			heavy_pull_on.erase(i)
+			for w in range(2):
+				if grab[w] == i:
+					grab[w] = -1
+			if btn_interact:
+				btn_interact.text = "互動機關"
+			continue
+		_crate_moved(i)

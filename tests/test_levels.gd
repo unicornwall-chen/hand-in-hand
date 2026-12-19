@@ -76,6 +76,42 @@ func _test_level(main: Node, lid: int, sd: int) -> void:
 		if lvl._zone_at(sh["pos"]) < 0 and lvl._bridge_at(sh["pos"]) < 0:
 			_fail("%s 碎片 %d 不在可走的地方" % [tag, sh["id"]])
 
+	# 1b. 拉木箱：抓住後往後走，木箱跟著動；放開後不動
+	for ci in range(lvl.crates.size()):
+		var c: Dictionary = lvl.crates[ci]
+		if int(c["zone"]) != 0:
+			continue
+		var st: Vector2 = c["pos"]
+		var dirc: Vector2 = (Vector2(lvl.zone_centers[0]) - st).normalized()
+		var hp: Vector2 = st + dirc * 95.0
+		var near_sw := false
+		for s in lvl.switches:
+			if hp.distance_to(s["pos"]) <= lvl.INTERACT_DIST:
+				near_sw = true
+		if near_sw:
+			break
+		lvl.holding_hands = false
+		lvl.char_pos[0] = hp
+		lvl.char_pos[1] = hp + Vector2(0, 400)
+		lvl.active_char = 0
+		lvl._on_interact()
+		if lvl.grab[0] != ci:
+			_fail("%s 按互動機關沒有抓住木箱" % tag)
+			break
+		_walk_to(lvl, 0, st + dirc * 240.0, 60)
+		var moved: float = Vector2(c["pos"]).distance_to(st)
+		if moved < 80.0 and not c["locked"]:
+			_fail("%s 拉木箱沒有跟著走（%.0f）" % [tag, moved])
+		lvl._on_interact()
+		var keep: Vector2 = c["pos"]
+		_walk_to(lvl, 0, Vector2(lvl.char_pos[0]) + dirc * 60.0, 20)
+		if lvl.grab[0] != -1 or (Vector2(c["pos"]).distance_to(keep) > 1.0 and not c["locked"]):
+			_fail("%s 放開木箱後還在跟著走" % tag)
+		c["pos"] = st
+		c["locked"] = false
+		lvl._recompute_mechanisms()
+		break
+
 	# 2. 一開始彩虹橋都還沒出現
 	for sb in lvl.sky_bridges:
 		if sb["open"]:
