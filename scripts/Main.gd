@@ -314,7 +314,9 @@ func show_level_select() -> void:
 		lvb.add_child(UiTheme.make_label("%s  %s  %s" % [lvl["code"], lvl["name"], badge], 23, true, Color(0.32, 0.18, 0.10)))
 		var tg := GameData.star_targets(lid)
 		lvb.add_child(UiTheme.make_label("救援：%s  ｜  碎片 %d/3  ｜  三星 %02d:%02d 內%s" % [lvl["animal"], SaveManager.get_level_shards(lid), tg[0] / 60, tg[0] % 60, bt_str], 17, false, Color(0.48, 0.34, 0.22)))
-		lvb.add_child(UiTheme.make_label(str(lvl["hint"]), 16, false, Color(0.54, 0.40, 0.28)))
+		var hints_on := str(SaveManager.settings.get("hints", "hidden")) == "always"
+		if hints_on or is_cleared:
+			lvb.add_child(UiTheme.make_label(str(lvl["hint"]), 16, false, Color(0.54, 0.40, 0.28)))
 
 		# 挑戰版：一般版過關後才出現
 		if is_cleared:
@@ -324,7 +326,10 @@ func show_level_select() -> void:
 			if cb > 0:
 				var cst := GameData.stars_for(lid, cb, true)
 				cbadge = "★".repeat(cst) + "☆".repeat(3 - cst) + "  最佳 %02d:%02d" % [cb / 60, cb % 60]
-			lvb.add_child(UiTheme.make_label("⚡挑戰版：%s  ｜  %s  ｜  三星 %02d:%02d 內" % [GameData.challenge_desc(lid), cbadge, ctg[0] / 60, ctg[0] % 60], 16, true, Color(0.50, 0.22, 0.62)))
+			var cdesc := GameData.challenge_desc(lid)
+			if cb <= 0 and not hints_on:
+				cdesc = "%d 個新機關等你發現" % cdesc.split("、").size()
+			lvb.add_child(UiTheme.make_label("⚡挑戰版：%s  ｜  %s  ｜  三星 %02d:%02d 內" % [cdesc, cbadge, ctg[0] / 60, ctg[0] % 60], 16, true, Color(0.50, 0.22, 0.62)))
 		else:
 			lvb.add_child(UiTheme.make_label("⚡過關後解鎖挑戰版", 16, true, Color(0.62, 0.52, 0.66)))
 
@@ -738,6 +743,10 @@ func show_encyclopedia() -> void:
 # ==============================================================================
 # 7. Settings Modal (Tap-to-Move / Virtual Joystick + BGM/SFX Volume)
 # ==============================================================================
+func _refresh_level_hint() -> void:
+	if active_level != null and active_level.get("status_lbl") != null:
+		active_level.status_lbl.text = active_level._build_objective_text()
+
 func open_settings() -> void:
 	for c in settings_overlay.get_children():
 		c.queue_free()
@@ -791,6 +800,33 @@ func open_settings() -> void:
 		open_settings()
 	)
 	crow.add_child(b_joy)
+
+	# 提示顯示方式
+	vb.add_child(UiTheme.make_label("關卡提示：", 22, true))
+	var hrow := HBoxContainer.new()
+	hrow.add_theme_constant_override("separation", 12)
+	vb.add_child(hrow)
+	var hidden_h := (str(SaveManager.settings.get("hints", "hidden")) != "always")
+	var b_hh := UiTheme.make_button("隱藏，自己發現（預設）", Color(0.68, 0.90, 0.62) if hidden_h else Color(0.92, 0.90, 0.86), Color(0.24, 0.18, 0.10), 18, 58)
+	b_hh.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_hh.pressed.connect(func():
+		AudioManager.play_sfx("btn")
+		SaveManager.settings["hints"] = "hidden"
+		SaveManager.save_all()
+		_refresh_level_hint()
+		open_settings()
+	)
+	hrow.add_child(b_hh)
+	var b_ha := UiTheme.make_button("一直顯示", Color(0.68, 0.90, 0.62) if not hidden_h else Color(0.92, 0.90, 0.86), Color(0.24, 0.18, 0.10), 18, 58)
+	b_ha.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_ha.pressed.connect(func():
+		AudioManager.play_sfx("btn")
+		SaveManager.settings["hints"] = "always"
+		SaveManager.save_all()
+		_refresh_level_hint()
+		open_settings()
+	)
+	hrow.add_child(b_ha)
 
 	# BGM Volume
 	vb.add_child(UiTheme.make_label("背景音樂音量：%d%%" % int(round(float(SaveManager.settings.get("bgm_volume", 0.75)) * 100.0)), 20, true))

@@ -114,6 +114,18 @@ func _test_level(main: Node, lid: int, sd: int) -> void:
 				if not inside and sy < dy:
 					_fail("一般開關在門裡面")
 
+	# 1c. 提示預設隱藏：上方只顯示島、密碼、碎片；按「提示」才看到要做什麼
+	var hidden_txt: String = lvl._build_objective_text()
+	if hidden_txt.find("推") >= 0 or hidden_txt.find("拉桿") >= 0 or hidden_txt.find("壓板") >= 0:
+		_fail("提示沒有隱藏：%s" % hidden_txt)
+	lvl._on_hint()
+	var full_txt: String = lvl._build_objective_text()
+	if full_txt == hidden_txt or full_txt.find("推") < 0:
+		_fail("按提示後沒有顯示要做什麼：%s" % full_txt)
+	lvl.hint_t = 0.0
+	if lvl.banner_panel:
+		lvl.banner_panel.visible = false
+
 	# 2. 一座一座島：實際操作新機關
 	for z in range(fz):
 		var zc: Vector2 = lvl.zone_centers[z]
@@ -122,6 +134,37 @@ func _test_level(main: Node, lid: int, sd: int) -> void:
 			used.append("重木箱")
 			var c: Dictionary = lvl.crates[heavy_i]
 			var st: Vector2 = c["pos"]
+			# 先試拉：一個人拉不動，牽手一起拉才拉得動
+			var dirc: Vector2 = (Vector2(lvl.zone_centers[0]) - st).normalized()
+			lvl.holding_hands = false
+			lvl.char_pos[0] = st + dirc * 100.0
+			lvl.char_pos[1] = st + dirc * 100.0 + Vector2(dirc.y, -dirc.x) * 150.0
+			lvl.active_char = 0
+			var sw_near := false
+			for s in lvl.switches:
+				if Vector2(lvl.char_pos[0]).distance_to(s["pos"]) <= lvl.INTERACT_DIST:
+					sw_near = true
+			if not sw_near:
+				used.append("拉重木箱")
+				lvl._on_interact()
+				if lvl.grab[0] != heavy_i:
+					_fail("抓不住重木箱")
+				_walk_to(lvl, 0, st + dirc * 250.0, 40)
+				if Vector2(c["pos"]).distance_to(st) > 3.0:
+					_fail("重木箱一個人就拉動了")
+				lvl.char_pos[0] = st + dirc * 100.0
+				lvl.char_pos[1] = st + dirc * 170.0
+				lvl.holding_hands = true
+				_step(lvl, 2)
+				_walk_to(lvl, 0, st + dirc * 300.0, 120)
+				if Vector2(c["pos"]).distance_to(st) < 60.0 and not c["locked"]:
+					_fail("牽手一起拉，重木箱還是不動（%.0f）" % Vector2(c["pos"]).distance_to(st))
+				if lvl.grab[0] >= 0:
+					lvl._on_interact()
+				lvl.holding_hands = false
+				c["pos"] = st
+				c["locked"] = false
+				lvl.heavy_pull_on.clear()
 			var dir: Vector2 = (Vector2(c["target"]) - st).normalized()
 			lvl.holding_hands = false
 			lvl.char_pos[1] = st - dir * 260.0 + Vector2(dir.y, -dir.x) * 120.0
