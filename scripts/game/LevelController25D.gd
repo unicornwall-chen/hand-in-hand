@@ -2624,17 +2624,17 @@ func _draw_mirror_node(c: Node2D, i: int) -> void:
 	var lit := _mirror_reach() >= mi
 	var ok := int(mirror["rot"][mi]) == int(mirror["correct"][mi]) and lit
 	var center := Vector2(0, -88)
-	c.draw_circle(center, 36.0, Color(0.38, 0.56, 0.82) if not ok else Color(0.40, 0.80, 0.46))
-	c.draw_circle(center, 29.0, Color(0.88, 0.94, 1.0) if lit else Color(0.70, 0.76, 0.84))
+	c.draw_circle(center, 46.0, Color(0.38, 0.56, 0.82) if not ok else Color(0.40, 0.80, 0.46))
+	c.draw_circle(center, 38.0, Color(0.88, 0.94, 1.0) if lit else Color(0.70, 0.76, 0.84))
 	c.draw_circle(center + Vector2(-9, -10), 8.0, Color(1, 1, 1, 0.8))
 	var ang := _mirror_angle(mi)
 	var dir := Vector2(cos(ang), sin(ang))
-	var tip := center + dir * 24.0
-	var tail := center - dir * 18.0
+	var tip := center + dir * 32.0
+	var tail := center - dir * 24.0
 	var nrm := Vector2(-dir.y, dir.x)
 	var acol := Color(0.98, 0.56, 0.22) if not ok else Color(0.22, 0.62, 0.26)
-	c.draw_line(tail, tip - dir * 8.0, acol, 6.0)
-	c.draw_colored_polygon(PackedVector2Array([tip, tip - dir * 14.0 + nrm * 10.0, tip - dir * 14.0 - nrm * 10.0]), acol)
+	c.draw_line(tail, tip - dir * 10.0, acol, 8.0)
+	c.draw_colored_polygon(PackedVector2Array([tip, tip - dir * 18.0 + nrm * 13.0, tip - dir * 18.0 - nrm * 13.0]), acol)
 	var lbl := str(mi + 1)
 	c.draw_string_outline(UiTheme.bold(), Vector2(-8, 40), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, 6, Color(0.1, 0.15, 0.3, 0.9))
 	c.draw_string(UiTheme.bold(), Vector2(-8, 40), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, Color(0.8, 0.92, 1.0))

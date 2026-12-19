@@ -448,7 +448,7 @@ static func generate_level_layout(level_id: int, level_seed: int, challenge: boo
 				hazards.append({"kind": "bee", "zone": hzz, "c": to_world(0.0, float(hz["lz"])), "r": 175.0, "speed": 1.25})
 		# 燈塔反射鏡：光源 → 3 面鏡子 → 星柱，每面鏡子要轉到對準下一個
 		if bool(feat.get("mirrors", false)):
-			var pts_m := [to_world(-4.4 * mx, 2.0), to_world(-1.4 * mx, 3.4), to_world(1.6 * mx, 2.2), to_world(0.0, 0.9), to_world(3.2 * mx, 1.0)]
+			var pts_m := [to_world(-4.4 * mx, 2.4), to_world(-1.8 * mx, 4.4), to_world(1.2 * mx, 3.6), to_world(-0.2 * mx, 1.9), to_world(3.4 * mx, 1.8)]
 			var correct: Array = []
 			var start: Array = []
 			for i in range(3):
@@ -630,7 +630,7 @@ static func challenge_features(level_id: int) -> Dictionary:
 			f["sync_zone"] = 1
 			f["logs_zone"] = 1
 			f["mirrors"] = true
-			f["hazards"] = [{"kind": "crab", "zone": 0, "lz": -1.6}, {"kind": "crab", "zone": -1, "lz": 4.6}]
+			f["hazards"] = [{"kind": "crab", "zone": 0, "lz": -1.6}, {"kind": "crab", "zone": -1, "lz": 5.4}]
 	return f
 
 # 挑戰版說明（選關畫面用）

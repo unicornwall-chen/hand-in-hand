@@ -263,7 +263,7 @@ func _test_level(main: Node, lid: int, sd: int) -> void:
 	lvl.holding_hands = false
 	lvl.char_pos[1] = neutral + Vector2(140, 0)
 	var order: Array = lvl.seq_order
-	var wrong := (int(order[0]) + 1) % lvl.seq_pads.size()
+	var wrong: int = (int(order[0]) + 1) % int(lvl.seq_pads.size())
 	lvl.char_pos[0] = neutral
 	_step(lvl, 3)
 	lvl.code_show_t = 0.0
